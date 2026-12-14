@@ -5,25 +5,26 @@ import json
 import base64
 import urllib.request
 import urllib.error
+import shutil
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-# ==========================================
-# DERMASTUDIO - PHASE 4 VISUAL STUDIO
-# Existing project database is preserved.
-# ==========================================
+# ============================================================
+# DERMASTUDIO — COMPLETE WORKSPACE
+# Existing projects and visual assets are preserved by migration.
+# ============================================================
 
 st.set_page_config(
-    page_title="Dermatology Video Studio",
+    page_title="DermaStudio",
     page_icon="🧴",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="collapsed",
 )
 
 DB_NAME = "dermastudio.db"
 ASSET_DIR = Path("dermastudio_assets")
-ASSET_DIR.mkdir(exist_ok=True)
+ASSET_DIR.mkdir(parents=True, exist_ok=True)
 
 MODEL_ID = "@cf/black-forest-labs/flux-1-schnell"
 CLOUDFLARE_ENDPOINT = (
@@ -31,12 +32,14 @@ CLOUDFLARE_ENDPOINT = (
     "{account_id}/ai/run/" + MODEL_ID
 )
 
-# ==========================================
-# DATABASE
-# ==========================================
+
+# ----------------------------- DATABASE -----------------------------
 
 def get_connection():
-    return sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    return conn
+
 
 def init_database():
     with get_connection() as conn:
@@ -56,7 +59,6 @@ def init_database():
                 approved INTEGER DEFAULT 0
             )
         """)
-        # Separate table: does not change or overwrite existing projects table.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS visual_assets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,33 +71,45 @@ def init_database():
                 FOREIGN KEY(project_id) REFERENCES projects(id)
             )
         """)
+        # Safe migration: add title to old databases without deleting anything.
+        columns = {
+            row["name"] for row in
+            conn.execute("PRAGMA table_info(visual_assets)").fetchall()
+        }
+        if "title" not in columns:
+            conn.execute(
+                "ALTER TABLE visual_assets ADD COLUMN title TEXT DEFAULT ''"
+            )
+        conn.execute("""
+            UPDATE visual_assets
+            SET title = CASE
+                WHEN title IS NULL OR TRIM(title) = ''
+                THEN 'Visual ' || id
+                ELSE title
+            END
+        """)
+
 
 def load_projects():
     with get_connection() as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
+        return [dict(row) for row in conn.execute(
             "SELECT * FROM projects ORDER BY id DESC"
-        ).fetchall()
-        return [dict(row) for row in rows]
+        ).fetchall()]
 
-def save_project(project):
+
+def save_project(data):
     with get_connection() as conn:
-        cursor = conn.execute("""
-            INSERT INTO projects (
-                topic, language, duration, platform,
-                style, audience, created
-            )
+        cur = conn.execute("""
+            INSERT INTO projects
+            (topic, language, duration, platform, style, audience, created)
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
-            project["topic"],
-            project["language"],
-            project["duration"],
-            project["platform"],
-            project["style"],
-            project["audience"],
-            project["created"]
+            data["topic"], data["language"], data["duration"],
+            data["platform"], data["style"], data["audience"],
+            datetime.now().strftime("%d %b %Y, %I:%M %p"),
         ))
-        return cursor.lastrowid
+        return cur.lastrowid
+
 
 def update_project(project_id, prompt, script, scenes, approved):
     with get_connection() as conn:
@@ -105,127 +119,164 @@ def update_project(project_id, prompt, script, scenes, approved):
             WHERE id=?
         """, (prompt, script, scenes, int(approved), project_id))
 
+
+def get_project(project_id):
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM projects WHERE id=?", (project_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
 def delete_project(project_id):
     with get_connection() as conn:
-        conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
         rows = conn.execute(
             "SELECT filename FROM visual_assets WHERE project_id=?",
-            (project_id,)
+            (project_id,),
         ).fetchall()
         conn.execute("DELETE FROM visual_assets WHERE project_id=?", (project_id,))
-    for (filename,) in rows:
+        conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    for row in rows:
         try:
-            Path(filename).unlink(missing_ok=True)
-        except Exception:
+            Path(row["filename"]).unlink(missing_ok=True)
+        except OSError:
             pass
+    try:
+        shutil.rmtree(ASSET_DIR / str(project_id), ignore_errors=True)
+    except OSError:
+        pass
 
-def save_asset(project_id, image_bytes, prompt, visual_style, source="Cloudflare"):
-    project_folder = ASSET_DIR / str(project_id)
-    project_folder.mkdir(parents=True, exist_ok=True)
-    filename = project_folder / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}.png"
-    filename.write_bytes(image_bytes)
+
+def load_assets(project_id=None, search_text=""):
     with get_connection() as conn:
-        conn.execute("""
+        sql = """
+            SELECT visual_assets.*, projects.topic AS project_topic
+            FROM visual_assets
+            LEFT JOIN projects ON projects.id = visual_assets.project_id
+        """
+        conditions, values = [], []
+        if project_id is not None:
+            conditions.append("visual_assets.project_id=?")
+            values.append(project_id)
+        if search_text.strip():
+            term = f"%{search_text.strip()}%"
+            conditions.append(
+                "(visual_assets.title LIKE ? OR visual_assets.prompt LIKE ? "
+                "OR projects.topic LIKE ?)"
+            )
+            values.extend([term, term, term])
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        sql += " ORDER BY visual_assets.id DESC"
+        return [dict(row) for row in conn.execute(sql, values).fetchall()]
+
+
+def save_asset(project_id, image_bytes, prompt, visual_style,
+               source="Cloudflare", title=None, extension=".png"):
+    folder = ASSET_DIR / str(project_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    extension = extension.lower()
+    if extension not in [".png", ".jpg", ".jpeg", ".webp"]:
+        extension = ".png"
+    filename = folder / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}{extension}"
+    filename.write_bytes(image_bytes)
+    asset_title = (title or "").strip() or f"{source} visual"
+    with get_connection() as conn:
+        cur = conn.execute("""
             INSERT INTO visual_assets
-            (project_id, filename, prompt, visual_style, created, source)
-            VALUES (?, ?, ?, ?, ?, ?)
+            (project_id, filename, prompt, visual_style, created, source, title)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             project_id, str(filename), prompt, visual_style,
-            datetime.now().strftime("%d %b %Y, %I:%M %p"), source
+            datetime.now().strftime("%d %b %Y, %I:%M %p"),
+            source, asset_title,
         ))
-    return str(filename)
+        return cur.lastrowid
 
-def load_assets(project_id=None):
+
+def rename_asset(asset_id, new_title):
     with get_connection() as conn:
-        conn.row_factory = sqlite3.Row
-        if project_id is None:
-            rows = conn.execute(
-                "SELECT * FROM visual_assets ORDER BY id DESC"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM visual_assets WHERE project_id=? ORDER BY id DESC",
-                (project_id,)
-            ).fetchall()
-        return [dict(row) for row in rows]
+        conn.execute(
+            "UPDATE visual_assets SET title=? WHERE id=?",
+            (new_title.strip(), asset_id),
+        )
+
+
+def delete_asset(asset_id):
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT filename FROM visual_assets WHERE id=?", (asset_id,)
+        ).fetchone()
+        conn.execute("DELETE FROM visual_assets WHERE id=?", (asset_id,))
+    if row:
+        try:
+            Path(row["filename"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def reuse_asset(asset_id, destination_project_id):
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM visual_assets WHERE id=?", (asset_id,)
+        ).fetchone()
+    if not row:
+        raise ValueError("The selected asset could not be found.")
+    source_path = Path(row["filename"])
+    if not source_path.exists():
+        raise FileNotFoundError("The original image file is missing.")
+    return save_asset(
+        destination_project_id,
+        source_path.read_bytes(),
+        row["prompt"] or "",
+        row["visual_style"] or "Reused",
+        source="Reused",
+        title=row["title"] or "Reused visual",
+        extension=source_path.suffix,
+    )
+
 
 init_database()
 
-# ==========================================
-# SESSION DATA
-# ==========================================
 
-if "projects" not in st.session_state:
-    st.session_state.projects = load_projects()
+# ----------------------------- CLOUDFLARE -----------------------------
 
-defaults = {
-    "current_project_id": None,
-    "current_topic": "",
-    "generated_prompt": "",
-    "script_text": "",
-    "scene_text": "",
-    "script_approved": False,
-    "navigation": "Dashboard",
-    "visual_prompt": "",
-    "visual_style": "Mixed / hybrid",
-    "last_generated_asset": None
-}
-for key, value in defaults.items():
-    if key not in st.session_state:
-        st.session_state[key] = value
+def cloudflare_ready():
+    return bool(
+        os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        and os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    )
 
-def refresh_projects():
-    st.session_state.projects = load_projects()
-
-def load_project_into_editor(project):
-    st.session_state.current_project_id = project["id"]
-    st.session_state.current_topic = project["topic"]
-    st.session_state.generated_prompt = project.get("prompt", "")
-    st.session_state.script_text = project.get("script", "")
-    st.session_state.scene_text = project.get("scenes", "")
-    st.session_state.script_approved = bool(project.get("approved", 0))
-
-# ==========================================
-# CLOUDFLARE IMAGE GENERATION
-# ==========================================
 
 def generate_cloudflare_image(prompt, width, height, steps=4):
     account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-
     if not account_id or not api_token:
         raise RuntimeError(
-            "Cloudflare credentials are missing. Check GitHub Codespaces Secrets "
-            "and restart the Codespace."
+            "Cloudflare credentials are missing. Add CLOUDFLARE_ACCOUNT_ID "
+            "and CLOUDFLARE_API_TOKEN to Codespaces Secrets, then restart."
         )
 
     url = CLOUDFLARE_ENDPOINT.format(account_id=account_id)
     payload = {
         "prompt": prompt[:2048],
-        "width": int(width),
-        "height": int(height),
-        "steps": int(steps)
+        "steps": min(int(steps), 8)
     }
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_token}",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
         },
-        method="POST"
+        method="POST",
     )
-
     try:
         with urllib.request.urlopen(request, timeout=180) as response:
             content_type = response.headers.get("Content-Type", "")
             body = response.read()
-
-        # Some Workers AI responses return raw image bytes.
         if content_type.startswith("image/"):
             return body
-
-        # Other response paths return JSON with a base64 image.
         data = json.loads(body.decode("utf-8"))
         if data.get("success") is False:
             errors = data.get("errors", [])
@@ -233,70 +284,74 @@ def generate_cloudflare_image(prompt, width, height, steps=4):
                 str(item.get("message", item)) for item in errors
             ) or "Cloudflare reported an unsuccessful request."
             raise RuntimeError(message)
-
         result = data.get("result", data)
         image_b64 = None
         if isinstance(result, dict):
             image_b64 = (
-                result.get("image")
-                or result.get("image_b64")
+                result.get("image") or result.get("image_b64")
                 or result.get("data")
             )
         if isinstance(image_b64, str):
-            # Remove a data URI prefix if one is present.
-            if "," in image_b64 and image_b64.startswith("data:"):
+            if image_b64.startswith("data:") and "," in image_b64:
                 image_b64 = image_b64.split(",", 1)[1]
             return base64.b64decode(image_b64)
-
         raise RuntimeError(
-            "Cloudflare responded, but the image data was not in the expected format."
+            "Cloudflare responded, but image data was not in the expected format."
         )
-
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(
-            f"Cloudflare API error {exc.code}: {detail[:1200]}"
-        ) from exc
+        raise RuntimeError(f"Cloudflare API error {exc.code}: {detail[:1000]}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"Could not connect to Cloudflare: {exc.reason}"
-        ) from exc
+        raise RuntimeError(f"Could not connect to Cloudflare: {exc.reason}") from exc
 
-# ==========================================
-# DESIGN
-# ==========================================
+
+# ----------------------------- SESSION / HELPERS -----------------------------
+
+if "navigation" not in st.session_state:
+    st.session_state.navigation = "Dashboard"
+if "current_project_id" not in st.session_state:
+    st.session_state.current_project_id = None
+if "script_editor_project_id" not in st.session_state:
+    st.session_state.script_editor_project_id = None
+
+def project_labels(projects):
+    return {f"{p['topic']} (Project #{p['id']})": p for p in projects}
+
+def select_project(projects, key, default_id=None):
+    mapping = project_labels(projects)
+    labels = list(mapping.keys())
+    default_label = next(
+        (label for label, project in mapping.items()
+         if project["id"] == default_id),
+        labels[0],
+    )
+    selected = st.selectbox(
+        "Select project", labels, index=labels.index(default_label), key=key
+    )
+    return mapping[selected]
+
+
+# ----------------------------- DESIGN -----------------------------
 
 st.markdown("""
 <style>
-.stApp { background: #f8f9fc; color: #25243a; }
-header[data-testid="stHeader"] { background: #f8f9fc; }
-.block-container { padding-top: 1.5rem; max-width: 1250px; }
+.stApp { background: #f7f8fc; color: #24233a; }
+header[data-testid="stHeader"] { background: #f7f8fc; }
+.block-container { padding-top: 1.3rem; max-width: 1320px; }
 .hero {
-    background: linear-gradient(120deg, #ffffff, #f0edff);
-    border: 1px solid #e7e2ff; border-radius: 20px;
-    padding: 28px; margin-bottom: 22px;
+    background: linear-gradient(120deg,#fff,#f0edff);
+    border: 1px solid #e7e2ff; border-radius: 18px;
+    padding: 26px; margin-bottom: 18px;
 }
-.hero h1 { color: #282344; }
-.metric-card {
+.metric {
     background: white; border: 1px solid #e9eaf1;
-    border-radius: 15px; padding: 18px;
-}
-.metric-label { color: #85859a; font-size: 14px; }
-.metric-value { color: #292543; font-size: 26px; font-weight: 700; }
-.section-title {
-    color: #292543; font-size: 22px; font-weight: 700; margin-top: 24px;
+    border-radius: 14px; padding: 16px;
 }
 div.stButton > button {
-    border-radius: 10px; background: #7257d9; color: white;
-    border: 1px solid #7257d9; min-height: 42px; font-weight: 600;
+    border-radius: 10px; min-height: 40px; font-weight: 600;
 }
-div.stButton > button:hover { background: #5c43bd; color: white; }
 </style>
 """, unsafe_allow_html=True)
-
-# ==========================================
-# HEADER AND NAVIGATION
-# ==========================================
 
 left, right = st.columns([1, 2])
 with left:
@@ -305,662 +360,610 @@ with right:
     st.markdown(
         "<p style='text-align:right;color:#85859a;padding-top:12px;'>"
         "Your dermatology content workspace</p>",
-        unsafe_allow_html=True
+        unsafe_allow_html=True,
     )
 st.divider()
 
 pages = [
     "Dashboard", "Create Video", "Script Studio", "Voice Studio",
-    "Visual Studio", "Video Editor", "My Projects"
+    "Visual Studio", "Video Editor", "My Projects",
 ]
 selected_page = st.radio(
     "Navigation", pages, horizontal=True,
-    label_visibility="collapsed", key="navigation"
+    label_visibility="collapsed", key="navigation",
 )
+projects = load_projects()
 
-# ==========================================
-# DASHBOARD
-# ==========================================
+
+# ----------------------------- DASHBOARD -----------------------------
 
 if selected_page == "Dashboard":
+    assets = load_assets()
     st.markdown("""
     <div class="hero">
-        <h1>Welcome to DermaStudio ✨</h1>
-        <p>Your workspace for creating educational
-        dermatology and skincare videos.</p>
+      <h1>Welcome to DermaStudio ✨</h1>
+      <p>Plan, write and produce educational dermatology content.</p>
     </div>
     """, unsafe_allow_html=True)
-
     c1, c2, c3 = st.columns(3)
-    with c1:
-        st.markdown(
-            f"<div class='metric-card'><div class='metric-label'>Total Projects</div>"
-            f"<div class='metric-value'>{len(st.session_state.projects)}</div></div>",
-            unsafe_allow_html=True
-        )
-    with c2:
-        st.markdown(
-            "<div class='metric-card'><div class='metric-label'>Videos Exported</div>"
-            "<div class='metric-value'>0</div></div>", unsafe_allow_html=True
-        )
-    with c3:
-        st.markdown(
-            "<div class='metric-card'><div class='metric-label'>Workspace Status</div>"
-            "<div class='metric-value' style='font-size:20px;'>Ready to create</div></div>",
-            unsafe_allow_html=True
-        )
-
-    st.markdown("<div class='section-title'>Start something new</div>", unsafe_allow_html=True)
-    if st.button("＋ Create a New Video", use_container_width=True):
+    for col, label, value in [
+        (c1, "Projects", len(projects)),
+        (c2, "Saved visuals", len(assets)),
+        (c3, "Workspace", "Ready"),
+    ]:
+        with col:
+            st.markdown(
+                f"<div class='metric'><div>{label}</div>"
+                f"<h2>{value}</h2></div>",
+                unsafe_allow_html=True,
+            )
+    st.subheader("Start creating")
+    if st.button("＋ Create a new video", use_container_width=True):
         st.session_state.navigation = "Create Video"
         st.rerun()
-
-    st.markdown("<div class='section-title'>Recent projects</div>", unsafe_allow_html=True)
-    if st.session_state.projects:
-        for project in st.session_state.projects[:5]:
+    st.subheader("Recent projects")
+    if projects:
+        for p in projects[:5]:
             st.write(
-                f"📝 **{project['topic']}** — {project['language']} — "
-                f"{project['duration']} minutes"
+                f"**{p['topic']}** · {p.get('platform') or ''} · "
+                f"Created {p.get('created') or ''}"
             )
     else:
         st.info("No projects yet. Create your first video project.")
 
-# ==========================================
-# CREATE VIDEO
-# ==========================================
+
+# ----------------------------- CREATE VIDEO -----------------------------
 
 elif selected_page == "Create Video":
     st.title("🎬 Create a New Video")
-    st.write("Set up your next dermatology or skincare video.")
-
-    with st.form("video_form"):
-        topic = st.text_input("Video topic", placeholder="Example: Understanding acne")
-        c1, c2 = st.columns(2)
-        with c1:
-            language = st.selectbox("Video language", ["English", "Hindi", "Hinglish"])
-            duration = st.selectbox("Video duration (minutes)", [1, 2, 3, 5, 8, 10], index=2)
-        with c2:
+    with st.form("create_project_form"):
+        topic = st.text_input("Video topic", placeholder="Understanding acne")
+        col1, col2 = st.columns(2)
+        with col1:
+            language = st.selectbox("Language", ["English", "Hindi", "Hinglish"])
+            duration = st.selectbox("Duration (minutes)", [1, 2, 3, 5, 8, 10], index=2)
             platform = st.selectbox(
                 "Platform", ["Instagram Reels", "YouTube Shorts", "YouTube"]
             )
+        with col2:
             style = st.selectbox(
                 "Content style",
-                ["Educational", "Myth vs Fact", "Explainer", "Tips and Advice", "Storytelling"]
+                ["Educational", "Myth vs Fact", "Explainer", "Tips and Advice", "Storytelling"],
             )
-        audience = st.selectbox(
-            "Target audience",
-            ["General public", "Patients", "Medical students", "Healthcare professionals"]
-        )
+            audience = st.selectbox(
+                "Target audience",
+                ["General public", "Patients", "Medical students", "Healthcare professionals"],
+            )
         submitted = st.form_submit_button("Create Project", use_container_width=True)
+    if submitted:
+        if not topic.strip():
+            st.error("Please enter a topic.")
+        else:
+            project_id = save_project({
+                "topic": topic.strip(), "language": language,
+                "duration": duration, "platform": platform,
+                "style": style, "audience": audience,
+            })
+            st.session_state.current_project_id = project_id
+            st.success(f"Project created: {topic.strip()}")
+            st.rerun()
 
-        if submitted:
-            if not topic.strip():
-                st.error("Please enter a video topic.")
-            else:
-                project = {
-                    "topic": topic.strip(), "language": language,
-                    "duration": duration, "platform": platform, "style": style,
-                    "audience": audience,
-                    "created": datetime.now().strftime("%d %b %Y")
-                }
-                project_id = save_project(project)
-                refresh_projects()
-                st.session_state.current_project_id = project_id
-                st.session_state.current_topic = topic.strip()
-                st.session_state.generated_prompt = ""
-                st.session_state.script_text = ""
-                st.session_state.scene_text = ""
-                st.session_state.script_approved = False
-                st.success("Your project has been saved!")
-                st.write(f"**Topic:** {topic}")
-                st.write(f"**Language:** {language}")
-                st.write(f"**Duration:** {duration} minutes")
-                st.write(f"**Platform:** {platform}")
-                st.write(f"**Style:** {style}")
-                st.write(f"**Audience:** {audience}")
 
-# ==========================================
-# SCRIPT STUDIO
-# ==========================================
+# ----------------------------- SCRIPT STUDIO -----------------------------
 
 elif selected_page == "Script Studio":
     st.title("📝 Script Studio")
-    st.write("Plan, generate, edit and organise your dermatology video script.")
-    projects = st.session_state.projects
-
     if not projects:
-        st.warning("Create a video project first before using Script Studio.")
+        st.warning("Create a project first.")
     else:
-        st.markdown("### 1. Select your project")
-        project_map = {f"{p['topic']} (Project #{p['id']})": p for p in projects}
-        labels = list(project_map.keys())
-        current_label = next(
-            (label for label, p in project_map.items()
-             if p["id"] == st.session_state.current_project_id),
-            labels[0]
+        project = select_project(
+            projects, "script_project_selector",
+            st.session_state.current_project_id,
         )
-        selected_label = st.selectbox(
-            "Choose a project", labels, index=labels.index(current_label)
-        )
-        selected_project = project_map[selected_label]
-        if selected_project["id"] != st.session_state.current_project_id:
-            load_project_into_editor(selected_project)
-            st.rerun()
+        st.session_state.current_project_id = project["id"]
+        # Keyed widget values are loaded from DB when switching project.
+        if st.session_state.script_editor_project_id != project["id"]:
+            st.session_state.script_prompt_value = project.get("prompt") or ""
+            st.session_state.script_text_value = project.get("script") or ""
+            st.session_state.scene_text_value = project.get("scenes") or ""
+            st.session_state.script_approved_value = bool(project.get("approved"))
+            st.session_state.script_editor_project_id = project["id"]
 
-        project = selected_project
-        topic = project["topic"]
-        st.info(f"Current video: {topic}")
-        st.markdown("### 2. Prepare your AI script prompt")
-        st.write(
-            "Copy the prompt into Claude Free, then paste its response into the editor below."
+        st.info(
+            f"**{project['topic']}** · {project.get('duration')} min · "
+            f"{project.get('audience')}"
         )
         language = st.selectbox(
-            "Script language", ["English", "Hindi", "Hinglish"], key="script_language"
+            "Script language", ["English", "Hindi", "Hinglish"],
+            key="script_language",
         )
         tone = st.selectbox(
             "Narration tone",
-            [
-                "Friendly and conversational", "Professional and authoritative",
-                "Simple and beginner-friendly", "Engaging and storytelling"
-            ],
-            key="script_tone"
+            ["Friendly and conversational", "Professional and authoritative",
+             "Simple and beginner-friendly", "Engaging and storytelling"],
+            key="script_tone",
         )
-
-        if st.button("✨ Generate Script Prompt", use_container_width=True):
-            prompt = f"""
+        if st.button("✨ Build AI script prompt", use_container_width=True):
+            st.session_state.script_prompt_value = f"""
 You are an experienced medical science communicator creating an educational dermatology video.
 
 VIDEO BRIEF
-Topic: {topic}
+Topic: {project['topic']}
 Language: {language}
-Duration: {project['duration']} minutes
-Audience: {project['audience']}
-Style: {project['style']}
-Platform: {project['platform']}
+Duration: {project.get('duration')} minutes
+Audience: {project.get('audience')}
+Style: {project.get('style')}
+Platform: {project.get('platform')}
 Narration tone: {tone}
 
 MEDICAL REQUIREMENTS
-1. Use medically accurate, evidence-based information.
-2. Never invent research papers, references or statistics.
-3. Distinguish established facts from uncertain evidence.
-4. Avoid unsupported treatment claims.
-5. Do not promise guaranteed results.
-6. Avoid diagnosing viewers.
-7. Mention safety warnings where relevant.
-8. Flag claims requiring dermatologist verification.
-9. Use genuine, verifiable sources when available.
-10. Do not claim the script is medically approved.
+- Use medically accurate, evidence-based information.
+- Never invent studies, references, statistics or DOI numbers.
+- Distinguish established facts from uncertain evidence.
+- Avoid unsupported treatment claims and guaranteed results.
+- Do not diagnose viewers.
+- Include relevant safety advice and red flags.
+- Flag claims that require clinician verification.
+- The final script must be reviewed by a qualified clinician.
 
 OUTPUT
-PART 1: Video concept and suggested titles.
-PART 2: Three engaging opening hooks.
-PART 3: Complete natural narration script.
-PART 4: Scene-by-scene breakdown with duration, voiceover, suggested visuals,
-on-screen text and subtitle emphasis.
-PART 5: Medical fact-check table.
-PART 6: Genuine references only. Never fabricate citations or DOI numbers.
-PART 7: Final production checklist.
-
-The script must be reviewed by a qualified clinician before publication.
+1. Video concept and title ideas.
+2. Three opening hooks.
+3. Complete natural narration.
+4. Scene-by-scene plan with timings, voiceover, visuals and on-screen text.
+5. Medical fact-check checklist.
+6. Genuine references only, with verifiable details.
+7. Production checklist.
 """
-            st.session_state.generated_prompt = prompt
-            st.session_state.script_language = language
-            st.session_state.script_approved = False
-            update_project(
-                project["id"], prompt, st.session_state.script_text,
-                st.session_state.scene_text, False
-            )
-            st.success("Your AI prompt is ready and saved!")
+            st.session_state.script_approved_value = False
 
-        if st.session_state.generated_prompt:
-            st.markdown("### Your generated prompt")
-            edited_prompt = st.text_area(
-                "AI prompt", value=st.session_state.generated_prompt,
-                height=280, key="generated_prompt_editor"
-            )
-            if st.button("Update prompt from editor"):
-                st.session_state.generated_prompt = edited_prompt
-                update_project(
-                    project["id"], edited_prompt, st.session_state.script_text,
-                    st.session_state.scene_text, st.session_state.script_approved
-                )
-                st.success("Prompt updated!")
-            st.download_button(
-                "⬇️ Download AI prompt",
-                data=st.session_state.generated_prompt,
-                file_name="dermastudio_script_prompt.txt",
-                mime="text/plain", use_container_width=True
-            )
-            st.info("Open Claude Free, paste the prompt, generate your script, and return here.")
-
-        st.divider()
-        st.markdown("### 3. Script editor")
-        script = st.text_area(
-            "Video narration and script", key="script_text", height=350,
-            placeholder="Paste your generated script here..."
+        st.subheader("AI prompt")
+        st.text_area(
+            "Edit or copy this prompt", key="script_prompt_value", height=250
         )
-        word_count = len(script.split()) if script.strip() else 0
+        st.download_button(
+            "Download script prompt",
+            data=st.session_state.script_prompt_value,
+            file_name="dermastudio_script_prompt.txt",
+            mime="text/plain",
+        )
+        st.caption("Use the prompt with your preferred AI writing assistant, then paste its response below.")
+        st.subheader("Narration script")
+        st.text_area(
+            "Write or paste your narration",
+            key="script_text_value", height=320,
+        )
+        word_count = len(st.session_state.script_text_value.split())
         st.caption(f"Word count: {word_count}")
-        if script.strip():
-            st.download_button(
-                "⬇️ Download script", data=script,
-                file_name="dermastudio_video_script.txt",
-                mime="text/plain", use_container_width=True
-            )
-
-        st.divider()
-        st.markdown("### 4. Scene planner")
-        scenes = st.text_area(
-            "Scene breakdown", key="scene_text", height=300,
-            placeholder="""Scene 1
-Duration:
-Narration:
-Visual:
-On-screen text:
-
-Scene 2
-Duration:
-Narration:
-Visual:
-On-screen text:
-"""
+        st.download_button(
+            "Download narration",
+            data=st.session_state.script_text_value,
+            file_name="dermastudio_narration.txt",
+            mime="text/plain",
         )
-        if scenes.strip():
-            st.download_button(
-                "⬇️ Download scene plan", data=scenes,
-                file_name="dermastudio_scene_plan.txt",
-                mime="text/plain", use_container_width=True
-            )
-
-        st.divider()
-        if st.button("💾 Save All Changes", use_container_width=True):
+        st.subheader("Scene breakdown")
+        st.text_area(
+            "Plan scenes, voiceover and visuals",
+            key="scene_text_value", height=260,
+            placeholder="Scene 1\nDuration:\nNarration:\nVisual:\nOn-screen text:\n",
+        )
+        st.download_button(
+            "Download scene plan",
+            data=st.session_state.scene_text_value,
+            file_name="dermastudio_scene_plan.txt",
+            mime="text/plain",
+        )
+        st.checkbox(
+            "I have reviewed this script for clinical accuracy.",
+            key="script_approved_value",
+        )
+        if st.button("💾 Save all script changes", use_container_width=True):
             update_project(
-                project["id"], st.session_state.generated_prompt,
-                script, scenes, st.session_state.script_approved
+                project["id"],
+                st.session_state.script_prompt_value,
+                st.session_state.script_text_value,
+                st.session_state.scene_text_value,
+                st.session_state.script_approved_value,
             )
-            st.success("Your prompt, script and scene plan are saved!")
-
-        st.divider()
-        st.markdown("### 5. Medical review")
-        if st.button("Mark script as reviewed and approved"):
-            if not script.strip():
-                st.warning("Please enter a script first.")
-            else:
-                st.session_state.script_approved = True
-                update_project(
-                    project["id"], st.session_state.generated_prompt,
-                    script, scenes, True
-                )
-                st.success("Marked as reviewed by you.")
-        if st.session_state.script_approved:
-            st.success("This project is marked as reviewed by you.")
+            st.success("Prompt, narration and scene plan saved.")
         st.warning(
-            "AI-generated medical content is not automatically accurate. "
-            "Verify clinical claims and references, and obtain appropriate clinician "
-            "review before publication. Do not include identifiable patient information."
+            "AI-generated medical content is not automatically accurate. Verify "
+            "clinical claims and references before publication."
         )
 
-# ==========================================
-# VOICE STUDIO
-# ==========================================
+
+# ----------------------------- VOICE STUDIO -----------------------------
 
 elif selected_page == "Voice Studio":
     st.title("🎙️ Voice Studio")
-    st.selectbox("Narration language", ["English", "Hindi", "Hinglish"])
-    st.selectbox("Narration style", ["Friendly", "Professional", "Calm", "Energetic"])
-    st.info("Free text-to-speech integration will be added later.")
+    st.write("Prepare narration for recording or a future text-to-speech integration.")
+    voice_text = st.text_area(
+        "Paste narration", height=260,
+        placeholder="Paste your approved narration here.",
+    )
+    col1, col2 = st.columns(2)
+    with col1:
+        st.selectbox("Language", ["English", "Hindi", "Hinglish"])
+    with col2:
+        st.selectbox("Delivery style", ["Calm", "Friendly", "Professional", "Energetic"])
+    if voice_text.strip():
+        st.download_button(
+            "Download narration for recording",
+            data=voice_text,
+            file_name="voiceover_script.txt",
+            mime="text/plain",
+            use_container_width=True,
+        )
+    st.info(
+        "Voice recording and text-to-speech generation are not connected yet. "
+        "This page currently helps prepare and export narration."
+    )
 
-# ==========================================
-# VISUAL STUDIO - PHASE 4
-# ==========================================
+
+# ----------------------------- VISUAL STUDIO -----------------------------
 
 elif selected_page == "Visual Studio":
     st.title("🖼️ Visual Studio")
-    st.write("Create, organise and reuse visuals for your dermatology videos.")
-
-    projects = st.session_state.projects
+    st.write("Generate, upload, organise, search and reuse project visuals.")
     if not projects:
-        st.warning("Create a video project first before using Visual Studio.")
+        st.warning("Create a project first.")
     else:
-        project_labels = {
-            f"{p['topic']} (Project #{p['id']})": p for p in projects
-        }
-        visual_labels = list(project_labels.keys())
-        current_visual_label = next(
-            (label for label, p in project_labels.items()
-             if p["id"] == st.session_state.current_project_id),
-            visual_labels[0]
+        project = select_project(
+            projects, "visual_project_selector",
+            st.session_state.current_project_id,
         )
-        chosen_visual_label = st.selectbox(
-            "Choose a project for these visuals",
-            visual_labels,
-            index=visual_labels.index(current_visual_label),
-            key="visual_project_selector"
-        )
-        visual_project = project_labels[chosen_visual_label]
-        visual_project_id = visual_project["id"]
-        st.info(f"Visuals will be saved under: {visual_project['topic']}")
+        project_id = project["id"]
+        st.session_state.current_project_id = project_id
 
-        cloudflare_ready = bool(
-            os.getenv("CLOUDFLARE_ACCOUNT_ID") and
-            os.getenv("CLOUDFLARE_API_TOKEN")
-        )
-        if cloudflare_ready:
+        if cloudflare_ready():
             st.success("Cloudflare credentials detected.")
         else:
             st.error(
-                "Cloudflare credentials were not detected. Check your Codespaces "
-                "Secrets and restart the Codespace."
+                "Cloudflare credentials missing. Check Codespaces Secrets "
+                "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN."
             )
 
-        tab_generate, tab_batch, tab_planner, tab_assets = st.tabs([
-            "✨ Image Generator", "⚡ Batch Generator",
-            "🧩 Scene Visual Planner", "🗂️ My Assets"
+        tab_one, tab_batch, tab_planner, tab_gallery = st.tabs([
+            "Image Generator", "Batch Generator", "Scene Planner", "My Assets"
         ])
+        dimensions = {
+            "9:16 - Reels / Shorts": (768, 1360),
+            "16:9 - YouTube": (1360, 768),
+            "1:1 - Square": (1024, 1024),
+        }
+        styles = [
+            "Mixed / hybrid", "Photorealistic", "3D medical illustration",
+            "Clean infographic", "Cinematic", "Minimal editorial",
+        ]
 
-        with tab_generate:
+        with tab_one:
             st.subheader("Generate one image")
-            visual_style = st.selectbox(
-                "Visual style",
-                [
-                    "Mixed / hybrid", "Photorealistic", "3D medical illustration",
-                    "Clean infographic", "Cinematic", "Minimal editorial"
-                ],
-                key="single_visual_style"
-            )
-            visual_type = st.selectbox(
+            style = st.selectbox("Visual style", styles, key="one_style")
+            category = st.selectbox(
                 "Visual category",
-                [
-                    "Medical illustration", "Skin anatomy", "Dermatology concept",
-                    "Skincare product scene", "Lifestyle / B-roll",
-                    "Abstract background", "Educational infographic background"
-                ],
-                key="single_visual_type"
+                ["Medical illustration", "Skin anatomy", "Dermatology concept",
+                 "Skincare product scene", "Lifestyle / B-roll",
+                 "Abstract background", "Educational background"],
+                key="one_category",
             )
-            aspect = st.selectbox(
-                "Aspect ratio",
-                ["9:16 - Reels / Shorts", "16:9 - YouTube", "1:1 - Square"],
-                key="single_aspect"
-            )
-            aspect_dimensions = {
-                "9:16 - Reels / Shorts": (768, 1360),
-                "16:9 - YouTube": (1360, 768),
-                "1:1 - Square": (1024, 1024)
-            }
-            prompt_text = st.text_area(
-                "Describe the image you want",
-                placeholder=(
-                    "Example: A clean educational 3D medical illustration "
-                    "showing the layers of human skin, accurate proportions, "
-                    "soft neutral background, no text or labels."
-                ),
+            ratio = st.selectbox("Aspect ratio", list(dimensions), key="one_ratio")
+            title = st.text_input("Asset name (optional)", key="one_asset_title")
+            prompt = st.text_area(
+                "Describe the image",
+                placeholder="Example: Accurate educational 3D illustration of the skin layers, neutral background, no labels.",
                 height=130,
-                key="single_visual_prompt"
+                key="one_prompt",
             )
-            st.caption(
-                "Tip: AI image models can make mistakes in anatomy and text. "
-                "Avoid using generated images as clinical evidence."
-            )
-            if st.button("Generate Image", use_container_width=True, key="generate_one"):
-                if not prompt_text.strip():
-                    st.warning("Enter an image description first.")
-                elif not cloudflare_ready:
+            if st.button("✨ Generate image", use_container_width=True):
+                if not prompt.strip():
+                    st.warning("Enter an image description.")
+                elif not cloudflare_ready():
                     st.error("Cloudflare credentials are missing.")
                 else:
-                    width, height = aspect_dimensions[aspect]
-                    style_prompt = (
-                        "Style direction: " + visual_style + ". "
-                        "Visual category: " + visual_type + ". "
-                        "Create a polished educational visual. "
-                        "Do not include text, labels, logos, watermarks, "
-                        "or misleading medical details. "
+                    width, height = dimensions[ratio]
+                    final_prompt = (
+                        f"Style: {style}. Category: {category}. Create a polished "
+                        "educational visual. No text, labels, logos or watermarks. "
+                        "Avoid misleading medical details. " + prompt.strip()
                     )
-                    final_prompt = style_prompt + prompt_text.strip()
-                    with st.spinner("Generating your image with Cloudflare..."):
-                        try:
+                    try:
+                        with st.spinner("Generating image..."):
                             image_bytes = generate_cloudflare_image(
                                 final_prompt, width, height, steps=4
                             )
-                            saved_path = save_asset(
-                                visual_project_id, image_bytes,
-                                final_prompt, visual_style
+                            asset_id = save_asset(
+                                project_id, image_bytes, final_prompt, style,
+                                source="Cloudflare", title=title or prompt[:55],
                             )
-                            st.session_state.last_generated_asset = saved_path
-                            st.success("Image generated and saved to My Assets!")
-                            st.image(image_bytes, caption=prompt_text[:120], use_container_width=True)
-                            st.download_button(
-                                "⬇️ Download this image",
-                                data=image_bytes,
-                                file_name=Path(saved_path).name,
-                                mime="image/png",
-                                use_container_width=True,
-                                key="download_single_image"
-                            )
-                        except Exception as exc:
-                            st.error(f"Image generation failed: {exc}")
+                        st.success("Image generated and saved.")
+                        st.image(image_bytes, use_container_width=True)
+                        st.download_button(
+                            "Download generated image",
+                            data=image_bytes,
+                            file_name=f"dermastudio_{asset_id}.png",
+                            mime="image/png",
+                            key=f"new_image_download_{asset_id}",
+                        )
+                    except Exception as exc:
+                        st.error(f"Image generation failed: {exc}")
 
         with tab_batch:
-            st.subheader("Generate a small batch of scene visuals")
-            st.write(
-                "Enter one image prompt per line. Start with 2 images to test "
-                "usage and quality."
+            st.subheader("Batch generate up to 3 visuals")
+            batch_style = st.selectbox("Batch style", styles, key="batch_style")
+            batch_ratio = st.selectbox(
+                "Batch aspect ratio", list(dimensions), key="batch_ratio"
             )
-            batch_style = st.selectbox(
-                "Batch visual style",
-                [
-                    "Mixed / hybrid", "Photorealistic", "3D medical illustration",
-                    "Clean infographic", "Cinematic", "Minimal editorial"
-                ],
-                key="batch_visual_style"
+            prompts = st.text_area(
+                "One image prompt per line", height=160, key="batch_prompts"
             )
-            batch_aspect = st.selectbox(
-                "Batch aspect ratio",
-                ["9:16 - Reels / Shorts", "16:9 - YouTube", "1:1 - Square"],
-                key="batch_aspect"
-            )
-            batch_prompts = st.text_area(
-                "Scene prompts (one per line)",
-                height=180,
-                placeholder=(
-                    "A clean 3D illustration of the skin barrier, no labels\n"
-                    "A calm skincare routine scene with neutral products, no logos"
-                ),
-                key="batch_prompts"
-            )
-            if st.button("Generate Batch", use_container_width=True, key="generate_batch"):
-                prompts = [line.strip() for line in batch_prompts.splitlines() if line.strip()]
-                if not prompts:
+            if st.button("⚡ Generate batch", use_container_width=True):
+                prompt_list = [p.strip() for p in prompts.splitlines() if p.strip()]
+                if not prompt_list:
                     st.warning("Enter at least one prompt.")
-                elif len(prompts) > 3:
-                    st.warning("For cost control, batch generation is limited to 3 images per run.")
-                elif not cloudflare_ready:
+                elif len(prompt_list) > 3:
+                    st.warning("Batch generation is limited to 3 images per run.")
+                elif not cloudflare_ready():
                     st.error("Cloudflare credentials are missing.")
                 else:
-                    width, height = aspect_dimensions[batch_aspect]
+                    width, height = dimensions[batch_ratio]
                     progress = st.progress(0)
-                    success_count = 0
-                    for index, one_prompt in enumerate(prompts):
-                        full_prompt = (
-                            f"Style direction: {batch_style}. Create a polished "
-                            "educational visual. No text, labels, logos, watermarks, "
-                            "or misleading medical details. " + one_prompt
+                    successes = 0
+                    for index, item in enumerate(prompt_list):
+                        final_prompt = (
+                            f"Style: {batch_style}. Educational visual, no text, "
+                            f"labels, logos or watermarks. {item}"
                         )
                         try:
-                            with st.spinner(f"Generating image {index + 1} of {len(prompts)}..."):
+                            with st.spinner(f"Generating {index + 1}/{len(prompt_list)}..."):
                                 image_bytes = generate_cloudflare_image(
-                                    full_prompt, width, height, steps=4
+                                    final_prompt, width, height, steps=4
                                 )
                                 save_asset(
-                                    visual_project_id, image_bytes,
-                                    full_prompt, batch_style
+                                    project_id, image_bytes, final_prompt,
+                                    batch_style, source="Cloudflare batch",
+                                    title=item[:55],
                                 )
-                            success_count += 1
+                            successes += 1
                         except Exception as exc:
                             st.error(f"Image {index + 1} failed: {exc}")
-                        progress.progress((index + 1) / len(prompts))
-                    st.success(
-                        f"Batch finished: {success_count} of {len(prompts)} images saved. "
-                        "Open My Assets to view them."
-                    )
+                        progress.progress((index + 1) / len(prompt_list))
+                    st.success(f"Saved {successes} of {len(prompt_list)} images.")
 
         with tab_planner:
-            st.subheader("Scene Visual Planner")
-            st.write(
-                "Use your saved scene breakdown as a starting point for visual planning."
-            )
-            if st.session_state.scene_text.strip():
-                st.text_area(
-                    "Current scene breakdown",
-                    value=st.session_state.scene_text,
-                    height=220,
-                    disabled=True,
-                    key="visual_scene_readonly"
-                )
+            st.subheader("Scene visual planner")
+            saved_project = get_project(project_id) or {}
+            scenes = saved_project.get("scenes") or ""
+            if scenes:
+                st.text_area("Saved scene breakdown", value=scenes, height=180, disabled=True)
             else:
-                st.info(
-                    "No scene breakdown is saved in this session yet. "
-                    "Add scenes in Script Studio and save your changes first."
-                )
-            planner_notes = st.text_area(
-                "Visual direction / shot ideas",
-                placeholder=(
-                    "Scene 1: Opening hook - close-up skin texture, subtle movement.\n"
-                    "Scene 2: Skin barrier - clean 3D cross-section illustration."
-                ),
-                height=180,
-                key="visual_planner_notes"
+                st.info("Add a scene breakdown in Script Studio first.")
+            visual_notes = st.text_area(
+                "Visual direction and shot ideas",
+                height=160,
+                key="visual_planner_notes",
+                placeholder="Scene 1: close-up skin texture...\nScene 2: skin barrier illustration...",
             )
-            if planner_notes.strip():
+            if visual_notes.strip():
                 st.download_button(
-                    "⬇️ Download visual plan",
-                    data=planner_notes,
-                    file_name="dermastudio_visual_plan.txt",
+                    "Download visual plan",
+                    data=visual_notes,
+                    file_name="visual_plan.txt",
                     mime="text/plain",
-                    use_container_width=True
                 )
 
-        with tab_assets:
+        with tab_gallery:
             st.subheader("My Assets")
-            st.write("Images generated for this project are saved here.")
-            project_assets = load_assets(visual_project_id)
-            if project_assets:
-                for asset in project_assets:
-                    with st.container(border=True):
+            filter_scope = st.radio(
+                "Show assets", ["This project", "All projects"],
+                horizontal=True, key="asset_scope",
+            )
+            search_text = st.text_input(
+                "Search by image name, prompt or project", key="asset_search"
+            )
+            selected_assets = load_assets(
+                project_id if filter_scope == "This project" else None,
+                search_text,
+            )
+            st.caption(f"{len(selected_assets)} asset(s) found.")
+            if not selected_assets:
+                st.info("No matching images yet. Generate or upload an image.")
+            for asset in selected_assets:
+                with st.container(border=True):
+                    asset_path = Path(asset["filename"])
+                    head1, head2 = st.columns([3, 1])
+                    with head1:
+                        st.markdown(f"**{asset.get('title') or 'Untitled visual'}**")
                         st.caption(
-                            f"{asset['created']} · {asset['visual_style']} · {asset['source']}"
+                            f"{asset.get('project_topic') or 'Project unavailable'} · "
+                            f"{asset.get('created') or ''} · "
+                            f"{asset.get('visual_style') or ''} · "
+                            f"{asset.get('source') or ''}"
                         )
-                        asset_path = Path(asset["filename"])
-                        if asset_path.exists():
-                            st.image(str(asset_path), use_container_width=True)
-                            st.download_button(
-                                "Download image",
-                                data=asset_path.read_bytes(),
-                                file_name=asset_path.name,
-                                mime="image/png",
-                                key=f"asset_download_{asset['id']}"
+                    with head2:
+                        st.caption(f"Asset #{asset['id']}")
+                    if asset_path.exists():
+                        st.image(str(asset_path), use_container_width=True)
+                        st.download_button(
+                            "⬇️ Download",
+                            data=asset_path.read_bytes(),
+                            file_name=asset_path.name,
+                            mime="image/png",
+                            key=f"asset_download_{asset['id']}",
+                        )
+                    else:
+                        st.error("Image file is missing from workspace storage.")
+                    with st.expander("Details and asset actions"):
+                        st.write(asset.get("prompt") or "No prompt saved.")
+                        new_title = st.text_input(
+                            "Rename asset",
+                            value=asset.get("title") or "",
+                            key=f"rename_text_{asset['id']}",
+                        )
+                        if st.button("Save name", key=f"rename_btn_{asset['id']}"):
+                            if new_title.strip():
+                                rename_asset(asset["id"], new_title)
+                                st.success("Asset renamed.")
+                                st.rerun()
+                            else:
+                                st.warning("Asset name cannot be empty.")
+                        other_projects = [
+                            p for p in projects if p["id"] != asset["project_id"]
+                        ]
+                        if other_projects:
+                            destination_map = project_labels(other_projects)
+                            destination_label = st.selectbox(
+                                "Reuse in another project",
+                                list(destination_map.keys()),
+                                key=f"reuse_dest_{asset['id']}",
                             )
-                        st.write(asset["prompt"])
-            else:
-                st.info("No images saved for this project yet.")
+                            if st.button(
+                                "Copy image to selected project",
+                                key=f"reuse_btn_{asset['id']}",
+                            ):
+                                try:
+                                    reuse_asset(
+                                        asset["id"],
+                                        destination_map[destination_label]["id"],
+                                    )
+                                    st.success("A separate copy was added to that project.")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Could not reuse image: {exc}")
+                        else:
+                            st.caption("Create another project to reuse this image elsewhere.")
+                        confirm_delete = st.checkbox(
+                            "I understand this permanently deletes this saved asset",
+                            key=f"confirm_delete_{asset['id']}",
+                        )
+                        if st.button(
+                            "Delete asset",
+                            key=f"delete_asset_{asset['id']}",
+                            type="secondary",
+                            disabled=not confirm_delete,
+                        ):
+                            delete_asset(asset["id"])
+                            st.success("Asset deleted.")
+                            st.rerun()
 
             st.divider()
-            st.markdown("#### Upload an existing visual")
+            st.subheader("Upload an existing visual")
             uploaded = st.file_uploader(
-                "Upload an image to keep with this project",
+                "Choose PNG, JPG, JPEG or WEBP",
                 type=["png", "jpg", "jpeg", "webp"],
-                key="visual_upload"
+                key="asset_upload",
             )
-            if uploaded is not None:
-                if st.button("Save uploaded image", key="save_uploaded_visual"):
-                    uploaded_bytes = uploaded.getvalue()
-                    ext = Path(uploaded.name).suffix.lower()
-                    if ext not in [".png", ".jpg", ".jpeg", ".webp"]:
-                        ext = ".png"
-                    folder = ASSET_DIR / str(visual_project_id)
-                    folder.mkdir(parents=True, exist_ok=True)
-                    target = folder / f"upload_{uuid4().hex[:10]}{ext}"
-                    target.write_bytes(uploaded_bytes)
-                    with get_connection() as conn:
-                        conn.execute("""
-                            INSERT INTO visual_assets
-                            (project_id, filename, prompt, visual_style, created, source)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                        """, (
-                            visual_project_id, str(target),
-                            f"Uploaded file: {uploaded.name}", "Uploaded",
-                            datetime.now().strftime("%d %b %Y, %I:%M %p"), "Upload"
-                        ))
-                    st.success("Uploaded image saved to this project's assets.")
+            upload_title = st.text_input("Name for uploaded image", key="upload_title")
+            if uploaded is not None and st.button(
+                "Save uploaded image", key="save_upload"
+            ):
+                ext = Path(uploaded.name).suffix.lower()
+                try:
+                    save_asset(
+                        project_id, uploaded.getvalue(),
+                        f"Uploaded file: {uploaded.name}",
+                        "Uploaded", source="Upload",
+                        title=upload_title or Path(uploaded.name).stem,
+                        extension=ext,
+                    )
+                    st.success("Upload saved to this project.")
                     st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not save upload: {exc}")
 
     st.warning(
-        "Medical safety: AI-generated dermatology images are illustrative, not "
-        "clinical evidence. Check anatomy, morphology, labels and treatment depictions "
-        "before publishing. Do not upload identifiable patient images or records "
-        "to a third-party service without appropriate authorization."
+        "Medical safety: generated images are illustrative, not clinical evidence. "
+        "Check anatomy, morphology and treatment depictions before publishing. "
+        "Do not upload identifiable patient images or records to third-party services "
+        "without appropriate authorization."
     )
 
-# ==========================================
-# VIDEO EDITOR
-# ==========================================
+
+# ----------------------------- VIDEO EDITOR -----------------------------
 
 elif selected_page == "Video Editor":
     st.title("🎞️ Video Editor")
-    st.markdown("""
-    - Voiceover placement
-    - Visual timeline
-    - Automatic subtitles
-    - Background music
-    - Video preview
-    - MP4 export
-    """)
-    st.info("Video rendering and editing will be connected later.")
+    st.write("Prepare a production handoff for your video.")
+    if not projects:
+        st.info("Create a project first.")
+    else:
+        project = select_project(
+            projects, "editor_project_selector",
+            st.session_state.current_project_id,
+        )
+        saved = get_project(project["id"]) or {}
+        st.subheader(project["topic"])
+        st.write("**Narration status:** " + (
+            "Script saved" if (saved.get("script") or "").strip() else "No script saved"
+        ))
+        st.write("**Scene plan status:** " + (
+            "Scene plan saved" if (saved.get("scenes") or "").strip() else "No scene plan saved"
+        ))
+        if saved.get("script"):
+            st.download_button(
+                "Download narration for editing",
+                data=saved["script"],
+                file_name="narration.txt",
+                mime="text/plain",
+            )
+        if saved.get("scenes"):
+            st.download_button(
+                "Download scene plan for editing",
+                data=saved["scenes"],
+                file_name="scene_plan.txt",
+                mime="text/plain",
+            )
+    st.info(
+        "Timeline editing, automatic subtitles, audio mixing and MP4 rendering "
+        "are not connected yet. This page currently provides production handoff files."
+    )
 
-# ==========================================
-# MY PROJECTS
-# ==========================================
+
+# ----------------------------- MY PROJECTS -----------------------------
 
 elif selected_page == "My Projects":
     st.title("📁 My Projects")
-    refresh_projects()
-    if not st.session_state.projects:
+    projects = load_projects()
+    if not projects:
         st.info("You haven't created any projects yet.")
-    else:
-        for project in st.session_state.projects:
-            with st.expander(f"{project['topic']} — Project #{project['id']}"):
-                st.write(f"**Language:** {project['language']}")
-                st.write(f"**Duration:** {project['duration']} minutes")
-                st.write(f"**Platform:** {project['platform']}")
-                st.write(f"**Style:** {project['style']}")
-                st.write(f"**Audience:** {project['audience']}")
-                st.write(f"**Created:** {project['created']}")
-                if project.get("script"):
-                    st.success("Script saved")
-                if project.get("approved"):
-                    st.info("Marked as reviewed by you")
-                if st.button("Open in Script Studio", key=f"open_{project['id']}"):
-                    load_project_into_editor(project)
-                    st.session_state.navigation = "Script Studio"
-                    st.rerun()
-                if st.button("Delete Project", key=f"delete_{project['id']}"):
-                    delete_project(project["id"])
-                    if st.session_state.current_project_id == project["id"]:
-                        st.session_state.current_project_id = None
-                        st.session_state.generated_prompt = ""
-                        st.session_state.script_text = ""
-                        st.session_state.scene_text = ""
-                        st.session_state.script_approved = False
-                    refresh_projects()
-                    st.rerun()
+    for p in projects:
+        with st.expander(f"{p['topic']} — Project #{p['id']}"):
+            st.write(f"**Language:** {p.get('language')}")
+            st.write(f"**Duration:** {p.get('duration')} minutes")
+            st.write(f"**Platform:** {p.get('platform')}")
+            st.write(f"**Style:** {p.get('style')}")
+            st.write(f"**Audience:** {p.get('audience')}")
+            st.write(f"**Created:** {p.get('created')}")
+            st.write("**Script:** " + ("Saved" if p.get("script") else "Not yet saved"))
+            st.write("**Medical review:** " + (
+                "Marked reviewed by user" if p.get("approved") else "Not marked reviewed"
+            ))
+            project_assets = load_assets(p["id"])
+            st.write(f"**Saved visuals:** {len(project_assets)}")
+            if st.button("Open in Script Studio", key=f"open_project_{p['id']}"):
+                st.session_state.current_project_id = p["id"]
+                st.session_state.script_editor_project_id = None
+                st.session_state.navigation = "Script Studio"
+                st.rerun()
+            confirm = st.checkbox(
+                "I understand deleting this project also deletes its saved visuals",
+                key=f"confirm_project_delete_{p['id']}",
+            )
+            if st.button(
+                "Delete project",
+                key=f"delete_project_{p['id']}",
+                disabled=not confirm,
+            ):
+                delete_project(p["id"])
+                if st.session_state.current_project_id == p["id"]:
+                    st.session_state.current_project_id = None
+                st.success("Project and its associated visual assets deleted.")
+                st.rerun()
 
-# ==========================================
-# FOOTER
-# ==========================================
+
+# ----------------------------- FOOTER -----------------------------
 
 st.divider()
-st.markdown(
-    "<p style='text-align:center;color:#9995aa;font-size:13px;'>"
-    "DermaStudio · Educational dermatology content workspace"
-    "</p>",
-    unsafe_allow_html=True
+st.caption(
+    "DermaStudio · Educational dermatology content workspace · "
+    "Review medical information before publication."
 )
