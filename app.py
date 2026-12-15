@@ -492,6 +492,19 @@ def generate_gemini_image(prompt, width, height, steps=4):
         image_bytes = base64.b64decode(image_b64)
         if not image_bytes.startswith(b"\x89PNG") and not image_bytes.startswith(b"\xff\xd8"):
             raise RuntimeError(f"Gemini returned an unsupported image format ({mime_type}).")
+        # Normalize JPEG responses to PNG because generated visuals are
+        # stored and exported with a .png extension throughout the workspace.
+        if image_bytes.startswith(b"\\xff\\xd8"):
+            try:
+                from PIL import Image
+                converted = io.BytesIO()
+                with Image.open(io.BytesIO(image_bytes)) as image:
+                    image.convert("RGB").save(converted, format="PNG")
+                image_bytes = converted.getvalue()
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Gemini returned a JPEG image that could not be normalized to PNG: {exc}"
+                ) from exc
         return image_bytes
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
@@ -1038,8 +1051,8 @@ elif selected_page == "Voice Studio":
             use_container_width=True,
         )
     st.info(
-        "Voice recording and text-to-speech generation are not connected yet. "
-        "This page currently helps prepare and export narration."
+        "Voice Studio helps prepare and export narration text. "
+        "AI text-to-speech generation and voice selection are available in Video Editor."
     )
 
 
@@ -1059,7 +1072,13 @@ elif selected_page == "Visual Studio":
         st.session_state.current_project_id = project_id
 
         if gemini_ready():
-            st.success(f"Gemini image model ready: {GEMINI_IMAGE_MODEL}")
+            st.success(
+                f"Gemini API key detected · configured model: {GEMINI_IMAGE_MODEL}"
+            )
+            st.caption(
+                "Key presence is confirmed; model access, available quota and billing status "
+                "are checked only when you request image generation."
+            )
         else:
             st.error(
                 "Gemini API key missing. Add GEMINI_API_KEY to Codespaces Secrets."
