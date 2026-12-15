@@ -1882,6 +1882,37 @@ elif selected_page == "Video Editor":
                     "Add one in Script Studio for AI voiceover and subtitles."
                 )
 
+        # Check that scenes do not accidentally reuse the same still image.
+        normalized_images = [
+            str(Path(path).resolve()) for path in selected_images
+        ]
+        repeated_paths = {
+            path for path in normalized_images
+            if normalized_images.count(path) > 1
+        }
+        has_duplicate_visuals = bool(repeated_paths)
+        allow_repeated_visuals = True
+        if has_duplicate_visuals:
+            duplicate_scenes = []
+            for image_path in repeated_paths:
+                scene_numbers = [
+                    str(scene_items[index]["number"])
+                    for index, path in enumerate(normalized_images)
+                    if path == image_path
+                ]
+                duplicate_scenes.append("Scenes " + ", ".join(scene_numbers))
+            st.warning(
+                "Visual repetition detected: " + "; ".join(duplicate_scenes)
+                + ". Choose different images where possible to keep the video varied."
+            )
+            allow_repeated_visuals = st.checkbox(
+                "I intentionally want to reuse these images and allow rendering.",
+                value=False,
+                key=f"allow_repeated_visuals_{project['id']}",
+            )
+        else:
+            st.success("Each scene has a different selected image.")
+
         st.subheader("2. Scene-aware motion director")
         st.caption(
             "Choose a motion treatment for each scene. Auto uses the scene's "
@@ -2033,6 +2064,7 @@ elif selected_page == "Video Editor":
                 use_container_width=True,
                 disabled=(
                     not final_review_complete
+                    or (has_duplicate_visuals and not allow_repeated_visuals)
                     or (
                         narration_mode == "Generate AI narration"
                         and (
