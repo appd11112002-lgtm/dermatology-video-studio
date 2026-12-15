@@ -192,7 +192,7 @@ def _build_word_subtitles(narration_path, output_path):
             phrase,
             "",
         ])
-    Path(output_path).write_text("\\n".join(output), encoding="utf-8")
+    Path(output_path).write_text("\n".join(output), encoding="utf-8")
     return output
 
 
@@ -328,7 +328,7 @@ def render_video(
             cursor += durations[index] - (
                 transition if index < len(scenes) - 1 else 0.0
             )
-        subtitle_path.write_text("\\n".join(subtitle_lines), encoding="utf-8")
+        subtitle_path.write_text("\n".join(subtitle_lines), encoding="utf-8")
 
     with tempfile.TemporaryDirectory(prefix="dermastudio_portrait_") as tmp:
         tmp = Path(tmp)
