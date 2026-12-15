@@ -1506,17 +1506,17 @@ elif selected_page == "Video Editor":
                         bundle.writestr("06_Project_Text/scene_plan.txt", saved.get("scenes") or "")
                         bundle.writestr(
                             "README_IMPORT_TO_EDITS.txt",
-                            "INSTAGRAM EDITS HANDOFF\\n\\n"
-                            "1. Extract this ZIP on your phone.\\n"
-                            "2. Open Instagram Edits and create a new project.\\n"
+                            "INSTAGRAM EDITS HANDOFF\n\n"
+                            "1. Extract this ZIP on your phone.\n"
+                            "2. Open Instagram Edits and create a new project.\n"
                             "3. Import 01_Final_Video for quick fine-tuning, OR import "
-                            "the scene images and narration separately to rebuild/edit.\\n"
+                            "the scene images and narration separately to rebuild/edit.\n"
                             "4. The SRT file is provided as a reference; Edits may not "
                             "import SRT captions as editable captions, so add or recreate "
-                            "captions inside Edits if needed.\\n\\n"
+                            "captions inside Edits if needed.\n\n"
                             "The ZIP is a media handoff bundle, not a native Edits project. "
                             "The final MP4 is flattened; separate source files are included "
-                            "where available. Review medical content before publishing.\\n",
+                            "where available. Review medical content before publishing.\n",
                         )
 
                     st.download_button(
