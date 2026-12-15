@@ -395,7 +395,9 @@ def generate_gemini_image(prompt, width, height, steps=4):
 
 
 # Existing Cloudflare-generated assets remain available; all new image generation uses Gemini.
-\n\n# ----------------------------- SESSION / HELPERS -----------------------------
+
+
+# ----------------------------- SESSION / HELPERS -----------------------------
 
 if "navigation" not in st.session_state:
     st.session_state.navigation = "Dashboard"
