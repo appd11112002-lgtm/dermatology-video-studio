@@ -662,8 +662,7 @@ if selected_page == "Dashboard":
                     f"{len(project_assets)} saved visual(s)"
                 )
                 next_page = (
-                    "Video Editor" if script_ready and scenes_ready and visuals_ready
-                    else "Script Studio" if not script_ready or not scenes_ready
+                    "Script Studio" if not script_ready or not scenes_ready
                     else "Visual Studio" if not visuals_ready
                     else "Script Studio" if not reviewed
                     else "Video Editor" if not rendered
