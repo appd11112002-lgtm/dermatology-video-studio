@@ -480,9 +480,9 @@ def download_openverse_image(item):
         data = response.read(15 * 1024 * 1024 + 1)
     if len(data) > 15 * 1024 * 1024:
         raise ValueError("Image is larger than the 15 MB import limit.")
-    if data.startswith(b"\\x89PNG"):
+    if data.startswith(b"\x89PNG"):
         extension = ".png"
-    elif data.startswith(b"\\xff\\xd8"):
+    elif data.startswith(b"\xff\xd8"):
         extension = ".jpg"
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         extension = ".webp"
@@ -939,12 +939,12 @@ elif selected_page == "Visual Studio":
                                     with st.spinner("Importing image and license details..."):
                                         image_bytes, extension = download_openverse_image(item)
                                         attribution = (
-                                            f"Title: {item['title']}\\n"
-                                            f"Creator: {item['creator']}\\n"
-                                            f"License: {item['license']} {item['license_version']}\\n"
-                                            f"License URL: {item['license_url']}\\n"
-                                            f"Original source: {item['source_url']}\\n"
-                                            f"Provider: {item['provider']}\\n"
+                                            f"Title: {item['title']}\n"
+                                            f"Creator: {item['creator']}\n"
+                                            f"License: {item['license']} {item['license_version']}\n"
+                                            f"License URL: {item['license_url']}\n"
+                                            f"Original source: {item['source_url']}\n"
+                                            f"Provider: {item['provider']}\n"
                                             f"Attribution: {item['attribution']}"
                                         )
                                         asset_id = save_asset(
