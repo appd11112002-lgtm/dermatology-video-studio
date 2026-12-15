@@ -2015,6 +2015,51 @@ elif selected_page == "Video Editor":
 
                         bundle.writestr("06_Project_Text/narration_script.txt", saved.get("script") or "")
                         bundle.writestr("06_Project_Text/scene_plan.txt", saved.get("scenes") or "")
+
+                        # Preserve Openverse attribution details alongside exported media.
+                        selected_paths = set()
+                        for image_file in selected_images:
+                            try:
+                                selected_paths.add(str(Path(image_file).resolve()))
+                            except OSError:
+                                pass
+
+                        attribution_entries = []
+                        for asset in load_assets(project["id"]):
+                            try:
+                                asset_path = str(Path(asset.get("filename") or "").resolve())
+                            except OSError:
+                                continue
+                            if asset_path not in selected_paths:
+                                continue
+                            if (asset.get("source") or "").lower() != "openverse":
+                                continue
+
+                            metadata = (asset.get("prompt") or "").strip()
+                            attribution_entries.append(
+                                f"Title: {asset.get('title') or 'Untitled image'}\\n"
+                                f"Asset file: {Path(asset_path).name}\\n"
+                                f"{metadata or 'Attribution metadata was not saved.'}\\n"
+                                + ("-" * 60)
+                            )
+
+                        if attribution_entries:
+                            attribution_text = (
+                                "OPENVERSE IMAGE ATTRIBUTION AND LICENCE RECORD\\n"
+                                "Verify the original source and current licence terms before publication.\\n\\n"
+                                + "\\n\\n".join(attribution_entries)
+                                + "\\n"
+                            )
+                        else:
+                            attribution_text = (
+                                "No selected Openverse images were detected in this export.\\n"
+                                "For other media, verify that you have permission to reuse it.\\n"
+                            )
+                        bundle.writestr(
+                            "07_Licences_and_Attribution/IMAGE_ATTRIBUTION.txt",
+                            attribution_text,
+                        )
+
                         bundle.writestr(
                             "README_IMPORT_TO_EDITS.txt",
                             "INSTAGRAM EDITS HANDOFF\n\n"
