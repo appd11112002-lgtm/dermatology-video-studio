@@ -108,15 +108,15 @@ def get_elevenlabs_voices():
 
 
 def generate_elevenlabs_narration(text, voice_id, output_path):
+    """Generate narration and save ElevenLabs character-level timing metadata."""
     api_key = os.getenv("ELEVENLABS_API_KEY")
     if not api_key:
         raise RuntimeError("ELEVENLABS_API_KEY is missing.")
-
     if not text.strip():
         raise ValueError("There is no scene narration to generate.")
 
     url = (
-        f"{ELEVENLABS_BASE}/text-to-speech/{voice_id}"
+        f"{ELEVENLABS_BASE}/text-to-speech/{voice_id}/with-timestamps"
         "?output_format=mp3_44100_128"
     )
     payload = {
@@ -129,12 +129,72 @@ def generate_elevenlabs_narration(text, voice_id, output_path):
             "use_speaker_boost": True,
         },
     }
+    raw = _api_request(url, api_key, payload)
+    result = json.loads(raw.decode("utf-8"))
+    audio_b64 = result.get("audio_base64")
+    alignment = result.get("normalized_alignment") or result.get("alignment")
+    if not audio_b64 or not alignment:
+        raise RuntimeError("ElevenLabs did not return audio with speech timings.")
 
-    audio = _api_request(url, api_key, payload)
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(audio)
+    output_path.write_bytes(__import__("base64").b64decode(audio_b64))
+    timing_path = output_path.with_suffix(output_path.suffix + ".alignment.json")
+    timing_path.write_text(json.dumps({
+        "text": text[:12000], "alignment": alignment
+    }), encoding="utf-8")
     return output_path
+
+
+def _build_word_subtitles(narration_path, output_path):
+    timing_path = Path(str(narration_path) + ".alignment.json")
+    if not timing_path.exists():
+        return []
+    data = json.loads(timing_path.read_text(encoding="utf-8"))
+    alignment = data.get("alignment") or {}
+    chars = alignment.get("characters") or []
+    starts = alignment.get("character_start_times_seconds") or []
+    ends = alignment.get("character_end_times_seconds") or []
+    if not (len(chars) == len(starts) == len(ends)):
+        return []
+
+    aligned_text = "".join(chars)
+    words = list(re.finditer(r"\\S+", aligned_text))
+    groups, current = [], []
+    for word in words:
+        first, last = word.start(), word.end() - 1
+        if last >= len(starts):
+            continue
+        item = {
+            "text": word.group(0),
+            "start": float(starts[first]),
+            "end": float(ends[last]),
+        }
+        if current and (len(current) >= 4 or item["start"] - current[0]["start"] > 2.4):
+            groups.append(current)
+            current = []
+        current.append(item)
+    if current:
+        groups.append(current)
+
+    output = []
+    for number, group in enumerate(groups, 1):
+        phrase = " ".join(item["text"] for item in group)
+        if len(phrase) > 34:
+            parts = phrase.split()
+            middle = max(1, len(parts) // 2)
+            phrase = " ".join(parts[:middle]) + "\\n" + " ".join(parts[middle:])
+        start = max(0.0, group[0]["start"])
+        end = max(start + 0.35, group[-1]["end"] + 0.12)
+        output.extend([
+            str(number),
+            f"{_srt_time(start)} --> {_srt_time(end)}",
+            phrase,
+            "",
+        ])
+    Path(output_path).write_text("\\n".join(output), encoding="utf-8")
+    return output
+
 
 
 def _run(command):
@@ -243,34 +303,32 @@ def render_video(
     else:
         durations = base_durations
 
-    # Generate scene-level subtitle timings.
+    # Use exact ElevenLabs character timings when available.
     subtitle_path = output_path.with_suffix(".srt")
-    cursor = 0.0
-    subtitle_number = 1
-    subtitle_lines = []
-
-    for index, scene in enumerate(scenes):
-        narration = (scene.get("narration") or "").strip()
-        scene_start = max(0.0, cursor)
-        scene_end = scene_start + durations[index]
-
-        if narration:
-            subtitle_lines.extend([
-                str(subtitle_number),
-                f"{_srt_time(scene_start)} --> {_srt_time(scene_end)}",
-                narration,
-                "",
-            ])
-            subtitle_number += 1
-
-        cursor += durations[index] - (
-            transition if index < len(scenes) - 1 else 0.0
-        )
-
-    subtitle_path.write_text(
-        "\n".join(subtitle_lines),
-        encoding="utf-8",
+    subtitle_lines = (
+        _build_word_subtitles(narration_path, subtitle_path)
+        if narration_path else []
     )
+    if not subtitle_lines:
+        # Fallback for uploaded audio: estimated scene-level captions.
+        cursor = 0.0
+        subtitle_number = 1
+        for index, scene in enumerate(scenes):
+            narration = (scene.get("narration") or "").strip()
+            scene_start = max(0.0, cursor)
+            scene_end = scene_start + durations[index]
+            if narration:
+                subtitle_lines.extend([
+                    str(subtitle_number),
+                    f"{_srt_time(scene_start)} --> {_srt_time(scene_end)}",
+                    narration,
+                    "",
+                ])
+                subtitle_number += 1
+            cursor += durations[index] - (
+                transition if index < len(scenes) - 1 else 0.0
+            )
+        subtitle_path.write_text("\\n".join(subtitle_lines), encoding="utf-8")
 
     with tempfile.TemporaryDirectory(prefix="dermastudio_portrait_") as tmp:
         tmp = Path(tmp)
@@ -291,12 +349,12 @@ def render_video(
 
             direction = 1 if index % 2 == 0 else -1
 
-            zoom = "min(zoom+0.00055,1.12)"
+            zoom = "min(zoom+0.00135,1.18)"
             x_position = (
-                f"iw/2-(iw/zoom/2)+sin(on/85)*iw*0.006*{direction}"
+                f"iw/2-(iw/zoom/2)+sin(on/65)*iw*0.014*{direction}"
             )
             y_position = (
-                "ih/2-(ih/zoom/2)+cos(on/105)*ih*0.006"
+                "ih/2-(ih/zoom/2)+cos(on/80)*ih*0.012"
             )
 
             segment_filter = (
@@ -379,15 +437,15 @@ def render_video(
             subtitle_file = _escape_filter_path(subtitle_path)
             subtitle_style = (
                 "FontName=DejaVu Sans,"
-                "FontSize=48,"
+                "FontSize=30,"
                 "PrimaryColour=&H00FFFFFF,"
                 "OutlineColour=&H00000000,"
                 "BackColour=&H80000000,"
-                "BorderStyle=3,"
-                "Outline=2,"
+                "BorderStyle=1,"
+                "Outline=2.5,"
                 "Shadow=0,"
                 "Alignment=2,"
-                "MarginV=250,"
+                "MarginV=110,"
                 "WrapStyle=2"
             )
             filters.append(
