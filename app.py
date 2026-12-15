@@ -689,10 +689,19 @@ pages = [
     "Dashboard", "Create Video", "Script Studio", "Voice Studio",
     "Visual Studio", "Video Editor", "Publishing Kit", "My Projects",
 ]
+# Keep the requested destination separate from the radio widget's own state.
+# Buttons elsewhere can safely change "navigation"; it is copied into the
+# widget key before the radio is instantiated on the next rerun.
+if "navigation_radio" not in st.session_state:
+    st.session_state.navigation_radio = st.session_state.navigation
+elif st.session_state.navigation_radio != st.session_state.navigation:
+    st.session_state.navigation_radio = st.session_state.navigation
+
 selected_page = st.radio(
     "Navigation", pages, horizontal=True,
-    label_visibility="collapsed", key="navigation",
+    label_visibility="collapsed", key="navigation_radio",
 )
+st.session_state.navigation = selected_page
 projects = load_projects()
 
 
