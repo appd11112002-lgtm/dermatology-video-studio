@@ -584,13 +584,9 @@ def render_video(
             frames = max(2, int(round(duration * fps)))
             safe_duration = frames / fps
 
-            # Preserve the complete source image as the foreground.
-            # Oversized foreground scaling can crop important anatomy and context.
-            # A softly blurred background fills the remaining canvas for every ratio.
-            bg_width = width * 2
-            bg_height = height * 2
-            fg_width = int(width * 0.94)
-            fg_height = int(height * 0.94)
+            # Use the supplied image as the full-frame video image.
+            # The source artwork is generated for the selected aspect ratio, so
+            # there is no need for a duplicated, blurred background or inset frame.
 
             direction = 1 if index % 2 == 0 else -1
 
@@ -618,16 +614,11 @@ def render_video(
             )
 
             segment_filter = (
-                "[0:v]split=2[bg][fg];"
-                f"[bg]scale={bg_width}:{bg_height}:"
+                f"[0:v]scale={width}:{height}:"
                 "force_original_aspect_ratio=increase,"
-                f"crop={bg_width}:{bg_height},"
-                "boxblur=40:2,eq=brightness=-0.18[bg2];"
-                f"[fg]scale={fg_width}:{fg_height}:"
-                "force_original_aspect_ratio=decrease,"
+                f"crop={width}:{height},"
                 "eq=contrast=1.025:saturation=1.045:brightness=0.003,"
-                "unsharp=5:5:0.35:3:3:0.0[fg2];"
-                "[bg2][fg2]overlay=(W-w)/2:(H-h)/2,"
+                "unsharp=5:5:0.35:3:3:0.0,"
                 "zoompan="
                 f"z='{zoom}':"
                 f"x='{x_position}':"
