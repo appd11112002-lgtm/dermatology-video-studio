@@ -277,6 +277,53 @@ def parse_scene_blocks(scene_text, narration=""):
     return scenes
 
 
+
+def inspect_source_image(path, ratio):
+    """Check that a selected scene image is readable and suitable for the output canvas."""
+    from PIL import Image
+
+    canvas_sizes = {
+        "9:16": (1080, 1920),
+        "16:9": (1920, 1080),
+        "1:1": (1080, 1080),
+    }
+    image_path = Path(path)
+    if not image_path.is_file():
+        return {"ok": False, "message": "File is missing.", "dimensions": "Unavailable"}
+
+    try:
+        with Image.open(image_path) as image:
+            image.verify()
+        with Image.open(image_path) as image:
+            image_width, image_height = image.size
+            image_format = image.format or image_path.suffix.lstrip(".").upper()
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": f"Image cannot be decoded ({type(exc).__name__}).",
+            "dimensions": "Unreadable",
+        }
+
+    canvas_width, canvas_height = canvas_sizes.get(ratio, (1080, 1920))
+    scale = min(canvas_width / image_width, canvas_height / image_height)
+    fit_width = int(round(image_width * scale))
+    fit_height = int(round(image_height * scale))
+    megapixels = (image_width * image_height) / 1_000_000
+    warnings = []
+    if megapixels < 0.75 or min(fit_width, fit_height) < 720:
+        warnings.append("Low resolution; may look soft in the final video.")
+    if image_width < 640 or image_height < 640:
+        warnings.append("Small source dimensions; consider a higher-resolution image.")
+
+    return {
+        "ok": True,
+        "message": " ".join(warnings) if warnings else "Readable; resolution looks suitable.",
+        "dimensions": f"{image_width} × {image_height} ({image_format})",
+        "fit": f"{fit_width} × {fit_height}",
+        "warning": bool(warnings),
+    }
+
+
 def recommend_scene_motion(scene):
     """Choose a free FFmpeg motion treatment from scene wording."""
     text = " ".join([
@@ -1846,6 +1893,7 @@ elif selected_page == "Video Editor":
         st.caption("Live preview updates as you change settings. The same style is applied to the rendered MP4.")
 
         selected_images = []
+        visual_qc_blocking_issues = []
         asset_labels = {
             f"Asset #{a['id']} — {a.get('title') or Path(a['filename']).name}": a
             for a in image_assets
@@ -1881,6 +1929,46 @@ elif selected_page == "Video Editor":
                     f"Scene {scene['number']} has no Narration line. "
                     "Add one in Script Studio for AI voiceover and subtitles."
                 )
+
+        st.subheader("🔎 Phase 16 — Pre-render visual quality check")
+        st.caption(
+            "Checks image files and source resolution against the selected video format. "
+            "This does not assess clinical accuracy or whether an illustration depicts the script correctly."
+        )
+        qc_rows = []
+        for scene, image_path in zip(scene_items, selected_images):
+            result = inspect_source_image(image_path, ratio_label)
+            qc_rows.append((scene["number"], result))
+            if not result["ok"]:
+                visual_qc_blocking_issues.append(
+                    f"Scene {scene['number']}: {result['message']}"
+                )
+
+        for scene_number, result in qc_rows:
+            if not result["ok"]:
+                st.error(
+                    f"Scene {scene_number} · {result['dimensions']} · {result['message']}"
+                )
+            elif result.get("warning"):
+                st.warning(
+                    f"Scene {scene_number} · {result['dimensions']} · "
+                    f"Canvas fit: {result['fit']} · {result['message']}"
+                )
+            else:
+                st.success(
+                    f"Scene {scene_number} · {result['dimensions']} · "
+                    f"Canvas fit: {result['fit']} · {result['message']}"
+                )
+
+        if visual_qc_blocking_issues:
+            st.error(
+                "Rendering is paused because one or more selected scene images are missing or unreadable. "
+                "Choose a valid image for each affected scene."
+            )
+        elif any(result.get("warning") for _, result in qc_rows):
+            st.info("You can continue with resolution warnings, but a higher-resolution source may look better.")
+        else:
+            st.success("All selected scene images passed the technical file and resolution checks.")
 
         # Check that scenes do not accidentally reuse the same still image.
         normalized_images = [
@@ -2064,6 +2152,7 @@ elif selected_page == "Video Editor":
                 use_container_width=True,
                 disabled=(
                     not final_review_complete
+                    or bool(visual_qc_blocking_issues)
                     or (has_duplicate_visuals and not allow_repeated_visuals)
                     or (
                         narration_mode == "Generate AI narration"
