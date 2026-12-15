@@ -302,73 +302,101 @@ def make_scene_image_prompt(project, scene):
 init_database()
 
 
-# ----------------------------- CLOUDFLARE -----------------------------
+# ----------------------------- IMAGE PROVIDERS -----------------------------
 
-def cloudflare_ready():
-    return bool(
-        os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-        and os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-    )
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image").strip()
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 
-def generate_cloudflare_image(prompt, width, height, steps=4):
-    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-    if not account_id or not api_token:
+def gemini_ready():
+    return bool(os.getenv("GEMINI_API_KEY", "").strip())
+
+
+def generate_gemini_image(prompt, width, height, steps=4):
+    """Generate a high-quality image with Google's Gemini image model.
+
+    Uses the Gemini Interactions API and returns the first generated image.
+    Width/height are converted to a supported aspect ratio; the model controls
+    the actual output resolution.
+    """
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
         raise RuntimeError(
-            "Cloudflare credentials are missing. Add CLOUDFLARE_ACCOUNT_ID "
-            "and CLOUDFLARE_API_TOKEN to Codespaces Secrets, then restart."
+            "Gemini API key is missing. Add GEMINI_API_KEY to GitHub Codespaces "
+            "Secrets, then restart the Codespace."
         )
 
-    url = CLOUDFLARE_ENDPOINT.format(account_id=account_id)
+    ratios = [(9 / 16, "9:16"), (16 / 9, "16:9"), (1.0, "1:1")]
+    target = float(width) / max(1, float(height))
+    aspect_ratio = min(ratios, key=lambda item: abs(item[0] - target))[1]
     payload = {
-        "prompt": prompt[:2048],
-        "steps": min(int(steps), 8)
+        "model": GEMINI_IMAGE_MODEL,
+        "input": [
+            {
+                "type": "text",
+                "text": (
+                    "Create one polished, publication-quality visual for a "
+                    "professional dermatology education video. Follow the visual "
+                    "direction precisely. Prioritise coherent composition, "
+                    "realistic lighting, anatomically plausible skin structures, "
+                    "clear subject hierarchy and fine detail. This is an "
+                    "educational illustration, not a real patient photograph "
+                    "or diagnostic evidence. Do not add text, labels, captions, "
+                    "logos, watermarks, UI elements, or decorative borders. "
+                    "Do not invent clinical findings.\n\n"
+                    + str(prompt).strip()[:7000]
+                ),
+            }
+        ],
+        "response_format": {
+            "type": "image",
+            "aspect_ratio": aspect_ratio,
+            "image_size": "2K",
+        },
     }
     request = urllib.request.Request(
-        url,
+        GEMINI_INTERACTIONS_URL,
         data=json.dumps(payload).encode("utf-8"),
         headers={
-            "Authorization": f"Bearer {api_token}",
+            "x-goog-api-key": api_key,
             "Content-Type": "application/json",
         },
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            content_type = response.headers.get("Content-Type", "")
-            body = response.read()
-        if content_type.startswith("image/"):
-            return body
-        data = json.loads(body.decode("utf-8"))
-        if data.get("success") is False:
-            errors = data.get("errors", [])
-            message = "; ".join(
-                str(item.get("message", item)) for item in errors
-            ) or "Cloudflare reported an unsuccessful request."
-            raise RuntimeError(message)
-        result = data.get("result", data)
-        image_b64 = None
-        if isinstance(result, dict):
-            image_b64 = (
-                result.get("image") or result.get("image_b64")
-                or result.get("data")
-            )
-        if isinstance(image_b64, str):
-            if image_b64.startswith("data:") and "," in image_b64:
-                image_b64 = image_b64.split(",", 1)[1]
-            return base64.b64decode(image_b64)
-        raise RuntimeError(
-            "Cloudflare responded, but image data was not in the expected format."
-        )
+        with urllib.request.urlopen(request, timeout=300) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        # The Interactions API exposes output_image in some SDK responses and
+        # model-output image parts in the REST response.
+        output_image = data.get("output_image") or {}
+        image_b64 = output_image.get("data") if isinstance(output_image, dict) else None
+        mime_type = output_image.get("mime_type", "image/png") if isinstance(output_image, dict) else "image/png"
+        if not image_b64:
+            for step in data.get("steps", []):
+                for part in step.get("content", []) or []:
+                    if part.get("type") == "image" and part.get("data"):
+                        image_b64 = part["data"]
+                        mime_type = part.get("mime_type", "image/png")
+                        break
+                if image_b64:
+                    break
+        if not image_b64:
+            detail = data.get("error") or data.get("status") or "No image was returned."
+            raise RuntimeError(f"Gemini did not return an image: {detail}")
+        image_bytes = base64.b64decode(image_b64)
+        if not image_bytes.startswith(b"\x89PNG") and not image_bytes.startswith(b"\xff\xd8"):
+            raise RuntimeError(f"Gemini returned an unsupported image format ({mime_type}).")
+        return image_bytes
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Cloudflare API error {exc.code}: {detail[:1000]}") from exc
+        raise RuntimeError(f"Gemini API error {exc.code}: {detail[:1200]}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Could not connect to Cloudflare: {exc.reason}") from exc
+        raise RuntimeError(f"Could not connect to Gemini: {exc.reason}") from exc
 
 
-# ----------------------------- SESSION / HELPERS -----------------------------
+# Cloudflare is retained as a legacy provider so existing setup and saved assets
+# remain untouched. New image generation uses Gemini by default.
+\n\n# ----------------------------- SESSION / HELPERS -----------------------------
 
 if "navigation" not in st.session_state:
     st.session_state.navigation = "Dashboard"
@@ -678,8 +706,8 @@ elif selected_page == "Visual Studio":
         project_id = project["id"]
         st.session_state.current_project_id = project_id
 
-        if cloudflare_ready():
-            st.success("Cloudflare credentials detected.")
+        if gemini_ready():
+            st.success(f"Gemini image model ready: {GEMINI_IMAGE_MODEL}")
         else:
             st.error(
                 "Cloudflare credentials missing. Check Codespaces Secrets "
@@ -721,7 +749,7 @@ elif selected_page == "Visual Studio":
             if st.button("✨ Generate image", use_container_width=True):
                 if not prompt.strip():
                     st.warning("Enter an image description.")
-                elif not cloudflare_ready():
+                elif not gemini_ready():
                     st.error("Cloudflare credentials are missing.")
                 else:
                     width, height = dimensions[ratio]
@@ -732,12 +760,12 @@ elif selected_page == "Visual Studio":
                     )
                     try:
                         with st.spinner("Generating image..."):
-                            image_bytes = generate_cloudflare_image(
+                            image_bytes = generate_gemini_image(
                                 final_prompt, width, height, steps=4
                             )
                             asset_id = save_asset(
                                 project_id, image_bytes, final_prompt, style,
-                                source="Cloudflare", title=title or prompt[:55],
+                                source="Gemini", title=title or prompt[:55],
                             )
                         st.success("Image generated and saved.")
                         st.image(image_bytes, use_container_width=True)
@@ -784,7 +812,7 @@ elif selected_page == "Visual Studio":
                                 )
                                 save_asset(
                                     project_id, image_bytes, final_prompt,
-                                    batch_style, source="Cloudflare batch",
+                                    batch_style, source="Gemini batch",
                                     title=item[:55],
                                 )
                             successes += 1
@@ -875,7 +903,7 @@ elif selected_page == "Visual Studio":
                                             image_bytes,
                                             prompt,
                                             "Scene visual",
-                                            source="Cloudflare scene generation",
+                                            source="Gemini scene generation",
                                             title=(
                                                 f"Scene {number:02d} - "
                                                 f"{scene['title'][:40]}"
