@@ -1251,6 +1251,37 @@ elif selected_page == "Video Editor":
             key=f"phase7_ratio_{project['id']}",
         )
 
+        st.subheader("Phase 8 production controls")
+        motion_style = st.selectbox(
+            "Image motion",
+            ["Gentle zoom", "Dynamic zoom", "Slow pan", "Static"],
+            index=0, key=f"phase8_motion_{project['id']}",
+        )
+        transition_style = st.selectbox(
+            "Scene transition",
+            ["Fade", "Dissolve", "Wipe left", "Slide left", "Circle open"],
+            index=0, key=f"phase8_transition_{project['id']}",
+        )
+        transition_duration = st.slider(
+            "Transition duration (seconds)", 0.0, 1.5, 0.6, 0.1,
+            key=f"phase8_transition_duration_{project['id']}",
+        )
+        audio_col1, audio_col2 = st.columns(2)
+        with audio_col1:
+            voice_volume = st.slider(
+                "Narration volume", 0.0, 2.0, 1.0, 0.05,
+                key=f"phase8_voice_volume_{project['id']}",
+            )
+        with audio_col2:
+            music_volume = st.slider(
+                "Background music volume", 0.0, 1.0, 0.12, 0.01,
+                key=f"phase8_music_volume_{project['id']}",
+            )
+        audio_fade = st.slider(
+            "Audio fade in/out (seconds)", 0.0, 5.0, 0.8, 0.1,
+            key=f"phase8_audio_fade_{project['id']}",
+        )
+
         st.subheader("Subtitle style")
         subtitle_font_family = st.selectbox(
             "Subtitle font",
@@ -1506,10 +1537,54 @@ elif selected_page == "Video Editor":
                             subtitle_position=subtitle_position,
                             subtitle_animation=subtitle_animation,
                             subtitle_font_family=subtitle_font_family,
+                            motion_style=motion_style,
+                            transition_style=transition_style,
+                            transition_duration=transition_duration,
+                            voice_volume=voice_volume,
+                            music_volume=music_volume,
+                            audio_fade=audio_fade,
                         )
 
                     st.success("Your video has been rendered successfully.")
                     st.video(str(output))
+
+                    # Phase 8 technical quality report (not a clinical review).
+                    subtitle_file = output.with_suffix(".srt")
+                    report = _video_renderer.inspect_render(
+                        output, ratio_label, subtitle_file
+                    )
+                    st.subheader("🔎 Technical quality check")
+                    report_cols = st.columns(3)
+                    report_cols[0].metric("Duration", f"{report['duration_seconds']} sec")
+                    report_cols[1].metric("Resolution", report["resolution"])
+                    report_cols[2].metric("File size", f"{report['file_size_mb']} MB")
+                    for check_name, passed in report["checks"]:
+                        (st.success if passed else st.warning)(
+                            ("✓ " if passed else "⚠ ") + check_name
+                        )
+                    st.caption(
+                        "This automated check covers file/stream properties only. "
+                        "It cannot verify medical accuracy, image anatomy, narration quality "
+                        "or whether captions faithfully represent the audio."
+                    )
+
+                    # Create a reusable vertical cover from the first selected scene.
+                    try:
+                        thumbnail_path = output.with_name(output.stem + "_thumbnail.jpg")
+                        _video_renderer.generate_thumbnail(
+                            selected_images[0], thumbnail_path, project["topic"]
+                        )
+                        st.subheader("🖼️ Thumbnail studio")
+                        st.image(str(thumbnail_path), caption="Generated 9:16 cover", width=280)
+                        st.download_button(
+                            "⬇️ Download thumbnail",
+                            data=thumbnail_path.read_bytes(),
+                            file_name=thumbnail_path.name,
+                            mime="image/jpeg",
+                            key=f"phase8_thumbnail_{project['id']}",
+                        )
+                    except Exception as thumb_error:
+                        st.warning(f"Thumbnail could not be generated: {thumb_error}")
 
                     st.download_button(
                         "⬇️ Download finished MP4",
