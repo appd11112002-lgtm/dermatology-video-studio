@@ -584,7 +584,7 @@ st.divider()
 
 pages = [
     "Dashboard", "Create Video", "Script Studio", "Voice Studio",
-    "Visual Studio", "Video Editor", "My Projects",
+    "Visual Studio", "Video Editor", "Publishing Kit", "My Projects",
 ]
 selected_page = st.radio(
     "Navigation", pages, horizontal=True,
@@ -787,6 +787,135 @@ OUTPUT
         st.warning(
             "AI-generated medical content is not automatically accurate. Verify "
             "clinical claims and references before publication."
+        )
+
+
+# ----------------------------- PUBLISHING KIT -----------------------------
+
+elif selected_page == "Publishing Kit":
+    st.title("📣 Publishing Kit")
+    st.write(
+        "Prepare platform-ready titles, captions and hashtags from your saved "
+        "project. Review every medical statement before posting."
+    )
+    if not projects:
+        st.warning("Create a project first.")
+    else:
+        project = select_project(
+            projects, "publishing_project_selector",
+            st.session_state.current_project_id,
+        )
+        st.session_state.current_project_id = project["id"]
+        saved = get_project(project["id"]) or {}
+        st.caption(
+            f"{project['topic']} · {project.get('platform') or 'Platform not set'}"
+        )
+
+        platform_choice = st.selectbox(
+            "Publishing platform",
+            ["Instagram Reels", "YouTube Shorts", "YouTube"],
+            index=["Instagram Reels", "YouTube Shorts", "YouTube"].index(
+                project.get("platform")
+                if project.get("platform") in ["Instagram Reels", "YouTube Shorts", "YouTube"]
+                else "Instagram Reels"
+            ),
+            key=f"publishing_platform_{project['id']}",
+        )
+        topic_text = project["topic"].strip()
+        topic_tag = re.sub(r"[^A-Za-z0-9]", "", topic_text.title())
+        audience_text = project.get("audience") or "general audience"
+
+        if st.button(
+            "✨ Build publishing pack",
+            use_container_width=True,
+            key=f"build_publishing_pack_{project['id']}",
+        ):
+            title_options = [
+                f"{topic_text}: What You Should Know",
+                f"Understanding {topic_text}",
+                f"{topic_text} Explained Simply",
+            ]
+            caption = (
+                f"{topic_text} — explained in a simple, evidence-aware way.\\n\\n"
+                "This video is for education and awareness. Individual symptoms and "
+                "treatment decisions can vary; please seek advice from a qualified "
+                "healthcare professional for personal concerns.\\n\\n"
+                "Save this video for revision and share it with someone who may find "
+                "the information useful.\\n\\n"
+                "#Dermatology #SkinHealth #MedicalEducation"
+            )
+            if platform_choice == "YouTube":
+                caption += "\\n\\nSubscribe for more evidence-based dermatology education."
+            elif platform_choice == "YouTube Shorts":
+                caption += "\\n\\nFollow for more short dermatology explainers."
+            else:
+                caption += "\\n\\nFollow for more dermatology learning."
+            hashtags = [
+                "#Dermatology", "#SkinHealth", "#Dermatologist",
+                "#MedicalEducation", "#SkinEducation", "#HealthLiteracy",
+                "#" + topic_tag if topic_tag else "#SkinCare",
+            ]
+            pinned = (
+                "What would you like explained next? Leave your question below. "
+                "Please don't share private medical details in the comments."
+            )
+            st.session_state[f"publishing_titles_{project['id']}"] = "\\n".join(
+                f"{i + 1}. {value}" for i, value in enumerate(title_options)
+            )
+            st.session_state[f"publishing_caption_{project['id']}"] = caption
+            st.session_state[f"publishing_hashtags_{project['id']}"] = " ".join(hashtags)
+            st.session_state[f"publishing_pinned_{project['id']}"] = pinned
+
+        title_key = f"publishing_titles_{project['id']}"
+        caption_key = f"publishing_caption_{project['id']}"
+        hashtag_key = f"publishing_hashtags_{project['id']}"
+        pinned_key = f"publishing_pinned_{project['id']}"
+        st.subheader("Title ideas")
+        titles_value = st.text_area(
+            "Edit your title options",
+            key=title_key,
+            height=100,
+            placeholder="Build the publishing pack to generate title ideas.",
+        )
+        st.subheader("Caption")
+        caption_value = st.text_area(
+            "Edit your caption",
+            key=caption_key,
+            height=190,
+            placeholder="Your platform caption will appear here.",
+        )
+        st.subheader("Hashtags")
+        hashtags_value = st.text_area(
+            "Edit hashtags",
+            key=hashtag_key,
+            height=75,
+        )
+        st.subheader("Pinned comment")
+        pinned_value = st.text_area(
+            "Edit pinned comment",
+            key=pinned_key,
+            height=75,
+        )
+        publishing_bundle = (
+            f"PROJECT: {project['topic']}\\nPLATFORM: {platform_choice}\\n\\n"
+            f"TITLE IDEAS\\n{titles_value}\\n\\nCAPTION\\n{caption_value}"
+            f"\\n\\nHASHTAGS\\n{hashtags_value}\\n\\nPINNED COMMENT\\n{pinned_value}"
+        )
+        st.download_button(
+            "⬇️ Download publishing pack",
+            data=publishing_bundle,
+            file_name=f"DermaStudio_Publishing_Pack_{project['id']}.txt",
+            mime="text/plain",
+            use_container_width=True,
+            disabled=not any([titles_value.strip(), caption_value.strip(), hashtags_value.strip()]),
+            key=f"download_publishing_pack_{project['id']}",
+        )
+        if not (saved.get("script") or "").strip():
+            st.info("Save a narration script in Script Studio to keep the publishing workflow together.")
+        st.warning(
+            "These are starter templates, not a substitute for medical fact-checking. "
+            "Avoid patient-specific advice, promises of results, or unverified claims. "
+            "Check platform policies and any applicable professional advertising rules."
         )
 
 
