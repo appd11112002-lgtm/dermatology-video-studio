@@ -8,6 +8,7 @@ import json
 import base64
 import urllib.request
 import urllib.error
+import urllib.parse
 import shutil
 import re
 from datetime import datetime
@@ -424,7 +425,74 @@ def generate_gemini_image(prompt, width, height, steps=4):
         raise RuntimeError(f"Could not connect to Gemini: {exc.reason}") from exc
 
 
-# Existing Cloudflare-generated assets remain available; all new image generation uses Gemini.
+def search_openverse_images(query, limit=8):
+    """Search openly licensed images suitable for commercial reuse."""
+    params = urllib.parse.urlencode({
+        "q": str(query).strip()[:180],
+        "page_size": max(1, min(int(limit), 12)),
+        "license_type": "commercial",
+        "mature": "false",
+        "filter_dead": "true",
+    })
+    request = urllib.request.Request(
+        "https://api.openverse.org/v1/images/?" + params,
+        headers={"User-Agent": "DermaStudio/1.0 (educational video workspace)"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        results = []
+        for item in payload.get("results", []):
+            image_url = item.get("url")
+            if not image_url or not image_url.startswith("https://"):
+                continue
+            results.append({
+                "id": item.get("id", ""),
+                "title": item.get("title") or "Untitled image",
+                "creator": item.get("creator") or "Creator not listed",
+                "creator_url": item.get("creator_url") or "",
+                "license": (item.get("license") or "unknown").upper(),
+                "license_version": item.get("license_version") or "",
+                "license_url": item.get("license_url") or "",
+                "source_url": item.get("foreign_landing_url") or "",
+                "image_url": image_url,
+                "thumbnail": item.get("thumbnail") or image_url,
+                "provider": item.get("provider") or item.get("source") or "Openverse",
+                "filetype": (item.get("filetype") or "jpg").lower(),
+                "attribution": item.get("attribution") or "",
+            })
+        return results
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Openverse search error {exc.code}: {detail[:500]}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Could not reach Openverse: {exc.reason}") from exc
+
+
+def download_openverse_image(item):
+    """Download a selected result with size and file-signature checks."""
+    request = urllib.request.Request(
+        item["image_url"],
+        headers={"User-Agent": "DermaStudio/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=40) as response:
+        content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
+        data = response.read(15 * 1024 * 1024 + 1)
+    if len(data) > 15 * 1024 * 1024:
+        raise ValueError("Image is larger than the 15 MB import limit.")
+    if data.startswith(b"\\x89PNG"):
+        extension = ".png"
+    elif data.startswith(b"\\xff\\xd8"):
+        extension = ".jpg"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        extension = ".webp"
+    else:
+        raise ValueError(f"Unsupported image file returned ({content_type or 'unknown type'}).")
+    return data, extension
+
+
+# Existing Cloudflare-generated assets remain available; new visuals can use Gemini
+# when the API project has image quota, or Openverse's openly licensed image library.
 
 
 # ----------------------------- SESSION / HELPERS -----------------------------
@@ -744,9 +812,9 @@ elif selected_page == "Visual Studio":
                 "Gemini API key missing. Add GEMINI_API_KEY to Codespaces Secrets."
             )
 
-        tab_one, tab_batch, tab_scene_images, tab_planner, tab_gallery = st.tabs([
-            "Image Generator", "Batch Generator", "Scene-to-Image",
-            "Scene Planner", "My Assets"
+        tab_one, tab_openverse, tab_batch, tab_scene_images, tab_planner, tab_gallery = st.tabs([
+            "Image Generator", "Free Image Library", "Batch Generator",
+            "Scene-to-Image", "Scene Planner", "My Assets"
         ])
         dimensions = {
             "9:16 - Reels / Shorts": (768, 1360),
@@ -808,6 +876,94 @@ elif selected_page == "Visual Studio":
                         )
                     except Exception as exc:
                         st.error(f"Image generation failed: {exc}")
+
+        with tab_openverse:
+            st.subheader("Free, openly licensed image library")
+            st.caption(
+                "Search Openverse for images filtered for commercial reuse. "
+                "Each saved asset keeps its creator, source and license details. "
+                "Check the original license page before publishing."
+            )
+            openverse_query = st.text_input(
+                "Search for a visual",
+                placeholder="e.g. skin anatomy, hair follicle illustration, skincare routine",
+                key="openverse_query",
+            )
+            if st.button(
+                "Search free image library",
+                key="openverse_search",
+                use_container_width=True,
+                disabled=not openverse_query.strip(),
+            ):
+                try:
+                    with st.spinner("Searching openly licensed images..."):
+                        st.session_state["openverse_results"] = search_openverse_images(
+                            openverse_query, limit=8
+                        )
+                    st.session_state["openverse_error"] = ""
+                except Exception as exc:
+                    st.session_state["openverse_results"] = []
+                    st.session_state["openverse_error"] = str(exc)
+
+            if st.session_state.get("openverse_error"):
+                st.error(st.session_state["openverse_error"])
+            results = st.session_state.get("openverse_results", [])
+            if results:
+                st.caption(f"{len(results)} results found.")
+                for item in results:
+                    with st.container(border=True):
+                        image_col, details_col = st.columns([1, 2])
+                        with image_col:
+                            st.image(item["thumbnail"], use_container_width=True)
+                        with details_col:
+                            st.markdown(f"**{html.escape(item['title'])}**")
+                            st.write(f"Creator: {item['creator']}")
+                            st.write(
+                                f"License: {item['license']} "
+                                f"{item['license_version']}".strip()
+                            )
+                            if item["source_url"]:
+                                st.markdown(
+                                    f"[Open original source]({item['source_url']})"
+                                )
+                            if item["license_url"]:
+                                st.markdown(
+                                    f"[View license]({item['license_url']})"
+                                )
+                            if st.button(
+                                "Save image to this project's assets",
+                                key=f"openverse_save_{item['id']}",
+                                use_container_width=True,
+                            ):
+                                try:
+                                    with st.spinner("Importing image and license details..."):
+                                        image_bytes, extension = download_openverse_image(item)
+                                        attribution = (
+                                            f"Title: {item['title']}\\n"
+                                            f"Creator: {item['creator']}\\n"
+                                            f"License: {item['license']} {item['license_version']}\\n"
+                                            f"License URL: {item['license_url']}\\n"
+                                            f"Original source: {item['source_url']}\\n"
+                                            f"Provider: {item['provider']}\\n"
+                                            f"Attribution: {item['attribution']}"
+                                        )
+                                        asset_id = save_asset(
+                                            project_id,
+                                            image_bytes,
+                                            attribution,
+                                            "Open-license image",
+                                            source="Openverse",
+                                            title=item["title"][:80],
+                                            extension=extension,
+                                        )
+                                    st.success(
+                                        f"Saved as asset #{asset_id}. License details "
+                                        "are stored with the asset."
+                                    )
+                                except Exception as exc:
+                                    st.error(f"Could not import this image: {exc}")
+            elif st.session_state.get("openverse_results") is not None:
+                st.info("No results found. Try a broader search term.")
 
         with tab_batch:
             st.subheader("Batch generate up to 3 visuals")
