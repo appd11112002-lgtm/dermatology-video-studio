@@ -123,9 +123,11 @@ def generate_elevenlabs_narration(text, voice_id, output_path):
         "text": text[:12000],
         "model_id": "eleven_multilingual_v2",
         "voice_settings": {
-            "stability": 0.5,
+            # Slightly lower stability and moderate style exaggeration help
+            # the selected voice sound more conversational and expressive.
+            "stability": 0.35,
             "similarity_boost": 0.75,
-            "style": 0.0,
+            "style": 0.25,
             "use_speaker_boost": True,
         },
     }
