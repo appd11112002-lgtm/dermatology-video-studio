@@ -823,7 +823,6 @@ elif selected_page == "Publishing Kit":
         )
         topic_text = project["topic"].strip()
         topic_tag = re.sub(r"[^A-Za-z0-9]", "", topic_text.title())
-        audience_text = project.get("audience") or "general audience"
 
         if st.button(
             "✨ Build publishing pack",
@@ -836,20 +835,20 @@ elif selected_page == "Publishing Kit":
                 f"{topic_text} Explained Simply",
             ]
             caption = (
-                f"{topic_text} — explained in a simple, evidence-aware way.\\n\\n"
+                f"{topic_text} — explained in a simple, evidence-aware way.\n\n"
                 "This video is for education and awareness. Individual symptoms and "
                 "treatment decisions can vary; please seek advice from a qualified "
-                "healthcare professional for personal concerns.\\n\\n"
+                "healthcare professional for personal concerns.\n\n"
                 "Save this video for revision and share it with someone who may find "
-                "the information useful.\\n\\n"
+                "the information useful.\n\n"
                 "#Dermatology #SkinHealth #MedicalEducation"
             )
             if platform_choice == "YouTube":
-                caption += "\\n\\nSubscribe for more evidence-based dermatology education."
+                caption += "\n\nSubscribe for more evidence-based dermatology education."
             elif platform_choice == "YouTube Shorts":
-                caption += "\\n\\nFollow for more short dermatology explainers."
+                caption += "\n\nFollow for more short dermatology explainers."
             else:
-                caption += "\\n\\nFollow for more dermatology learning."
+                caption += "\n\nFollow for more dermatology learning."
             hashtags = [
                 "#Dermatology", "#SkinHealth", "#Dermatologist",
                 "#MedicalEducation", "#SkinEducation", "#HealthLiteracy",
@@ -859,7 +858,7 @@ elif selected_page == "Publishing Kit":
                 "What would you like explained next? Leave your question below. "
                 "Please don't share private medical details in the comments."
             )
-            st.session_state[f"publishing_titles_{project['id']}"] = "\\n".join(
+            st.session_state[f"publishing_titles_{project['id']}"] = "\n".join(
                 f"{i + 1}. {value}" for i, value in enumerate(title_options)
             )
             st.session_state[f"publishing_caption_{project['id']}"] = caption
@@ -897,9 +896,9 @@ elif selected_page == "Publishing Kit":
             height=75,
         )
         publishing_bundle = (
-            f"PROJECT: {project['topic']}\\nPLATFORM: {platform_choice}\\n\\n"
-            f"TITLE IDEAS\\n{titles_value}\\n\\nCAPTION\\n{caption_value}"
-            f"\\n\\nHASHTAGS\\n{hashtags_value}\\n\\nPINNED COMMENT\\n{pinned_value}"
+            f"PROJECT: {project['topic']}\nPLATFORM: {platform_choice}\n\n"
+            f"TITLE IDEAS\n{titles_value}\n\nCAPTION\n{caption_value}"
+            f"\n\nHASHTAGS\n{hashtags_value}\n\nPINNED COMMENT\n{pinned_value}"
         )
         st.download_button(
             "⬇️ Download publishing pack",
