@@ -307,25 +307,53 @@ def recommend_scene_motion(scene):
     return "Gentle zoom"
 
 
-def make_scene_image_prompt(project, scene):
-    body = scene.get("body", "").strip()
+def recommend_visual_type(scene):
+    """Suggest a visual approach from scene wording without adding clinical claims."""
+    text = " ".join([
+        str(scene.get("title") or ""),
+        str(scene.get("narration") or ""),
+        str(scene.get("body") or ""),
+    ]).casefold()
+    rules = [
+        (("epiderm", "dermis", "hypoderm", "skin layer", "follicle", "sebaceous", "barrier", "anatomy", "cross-section"), "3D skin anatomy illustration"),
+        (("histology", "microscopy", "biopsy", "melanocyte", "keratinocyte", "cellular"), "Microscopic / histology-style illustration"),
+        (("pathway", "mechanism", "inflammation", "immune", "cycle", "process", "formation", "production"), "Mechanism / pathway diagram"),
+        (("acne", "psoriasis", "eczema", "vitiligo", "melasma", "rosacea", "lesion", "rash", "condition"), "Clinical condition educational visual"),
+        (("routine", "apply", "application", "cleanser", "moisturizer", "sunscreen", "skincare", "product"), "Skincare routine / product scene"),
+        (("patient", "consultation", "doctor", "clinic", "lifestyle", "sun protection"), "Lifestyle / clinic B-roll"),
+        (("summary", "conclusion", "takeaway", "myth", "fact", "intro", "overview"), "Minimal editorial concept visual"),
+    ]
+    for keywords, category in rules:
+        if any(word in text for word in keywords):
+            return category
+    return "3D medical illustration"
+
+
+def make_scene_image_prompt(project, scene, style_profile=None, visual_type=None):
+    body = str(scene.get("body") or "").strip()
     visual = re.search(
         r"(?im)^\s*(?:visuals?|shot|image|b-roll)\s*:\s*(.+)$",
         body
     )
     direction = visual.group(1).strip() if visual else body
+    profile = style_profile or {}
+    visual_type = visual_type or recommend_visual_type(scene)
 
     return (
-        "Create a polished educational dermatology video illustration. "
-        "This is illustrative educational media, not clinical evidence "
-        "or a diagnostic image. "
+        "Create one frame for a cohesive professional dermatology education video. "
+        "Educational illustration only; not clinical evidence or a diagnostic image. "
         f"Topic: {project.get('topic', 'Dermatology education')}. "
         f"Scene: {scene.get('title', 'Scene')}. "
-        f"Visual direction: {direction[:1100]}. "
-        "Use plausible anatomy, accurate educational context, clean "
-        "composition and professional lighting. No text, labels, logos, "
-        "watermarks or identifiable real patients. Avoid graphic injury. "
-        "Do not invent clinical findings."
+        f"Visual approach: {visual_type}. "
+        f"Art direction: {profile.get('style', 'Premium 3D medical illustration')}. "
+        f"Colour palette: {profile.get('palette', 'Warm ivory, deep navy and muted teal')}. "
+        f"Background: {profile.get('background', 'Clean soft neutral studio background')}. "
+        "Maintain the same visual identity, palette, lighting, contrast and level "
+        "of detail across every scene in this project. "
+        f"Visual direction from the script: {direction[:1000]}. "
+        "Use plausible anatomy and only depict details supported by the script. "
+        "Do not invent clinical findings, lesions, labels or text. "
+        "No logos, watermarks, identifiable real patients or graphic injury."
     )
 
 
@@ -1030,11 +1058,61 @@ elif selected_page == "Visual Studio":
             else:
                 st.success(f"{len(scene_items)} scene(s) detected.")
 
-                scene_ratio = st.selectbox(
-                    "Image aspect ratio",
-                    list(dimensions),
-                    key=f"phase5_ratio_{project_id}",
-                )
+                st.subheader("Project-wide visual identity")
+                profile_col1, profile_col2 = st.columns(2)
+                with profile_col1:
+                    visual_style = st.selectbox(
+                        "Consistent art style",
+                        ["Premium 3D medical illustration", "Photorealistic editorial",
+                         "Clean 2D infographic", "Cinematic documentary", "Minimal editorial"],
+                        key=f"scene_visual_style_{project_id}",
+                    )
+                    visual_palette = st.selectbox(
+                        "Colour palette",
+                        ["Warm ivory, deep navy and muted teal",
+                         "Clinical white, cool blue and slate",
+                         "Soft beige, sage green and charcoal",
+                         "Dark navy, cyan and soft white",
+                         "Warm neutral, terracotta and cream"],
+                        key=f"scene_visual_palette_{project_id}",
+                    )
+                with profile_col2:
+                    visual_background = st.selectbox(
+                        "Background treatment",
+                        ["Clean soft neutral studio background",
+                         "Bright clinical white background",
+                         "Soft gradient background",
+                         "Dark cinematic background",
+                         "Natural real-world environment"],
+                        key=f"scene_visual_background_{project_id}",
+                    )
+                    scene_ratio = st.selectbox(
+                        "Image aspect ratio",
+                        list(dimensions),
+                        key=f"phase5_ratio_{project_id}",
+                    )
+
+                style_profile = {
+                    "style": visual_style,
+                    "palette": visual_palette,
+                    "background": visual_background,
+                }
+                if st.button(
+                    "Apply visual identity to all scene prompts",
+                    key=f"apply_visual_identity_{project_id}",
+                    use_container_width=True,
+                ):
+                    for item in scene_items:
+                        item_number = item["number"]
+                        category_key = f"scene_visual_type_{project_id}_{item_number}"
+                        prompt_key = f"phase5_prompt_{project_id}_{item_number}"
+                        category = st.session_state.get(
+                            category_key, recommend_visual_type(item)
+                        )
+                        st.session_state[prompt_key] = make_scene_image_prompt(
+                            saved_project, item, style_profile, category
+                        )
+                    st.success("Updated every scene prompt with the selected visual identity.")
 
                 selected_numbers = []
                 scene_prompt_keys = {}
@@ -1044,15 +1122,39 @@ elif selected_page == "Visual Studio":
                     prompt_key = f"phase5_prompt_{project_id}_{number}"
                     check_key = f"phase5_check_{project_id}_{number}"
 
+                    category_key = f"scene_visual_type_{project_id}_{number}"
+                    suggested_visual = recommend_visual_type(scene)
+                    visual_categories = [
+                        "3D skin anatomy illustration",
+                        "Microscopic / histology-style illustration",
+                        "Mechanism / pathway diagram",
+                        "Clinical condition educational visual",
+                        "Skincare routine / product scene",
+                        "Lifestyle / clinic B-roll",
+                        "Minimal editorial concept visual",
+                        "3D medical illustration",
+                    ]
+                    if category_key not in st.session_state:
+                        st.session_state[category_key] = (
+                            suggested_visual if suggested_visual in visual_categories
+                            else "3D medical illustration"
+                        )
                     if prompt_key not in st.session_state:
                         st.session_state[prompt_key] = make_scene_image_prompt(
-                            saved_project, scene
+                            saved_project, scene, style_profile,
+                            st.session_state[category_key]
                         )
 
                     with st.expander(
                         f"Scene {number}: {scene['title']}",
                         expanded=(number == scene_items[0]["number"]),
                     ):
+                        st.caption(f"Auto visual recommendation: {suggested_visual}")
+                        st.selectbox(
+                            "Visual type for this scene",
+                            visual_categories,
+                            key=category_key,
+                        )
                         st.checkbox(
                             "Include this scene in bulk generation",
                             value=True,
@@ -1183,7 +1285,7 @@ elif selected_page == "Visual Studio":
                 st.subheader("Generated scene images")
                 scene_assets = [
                     item for item in load_assets(project_id)
-                    if (item.get("source") or "").startswith(("Cloudflare scene generation", "Gemini scene generation"))
+                    if (item.get("source") or "").startswith(("Cloudflare scene generation", "Gemini scene generation", "Openverse"))
                 ]
 
                 if not scene_assets:
