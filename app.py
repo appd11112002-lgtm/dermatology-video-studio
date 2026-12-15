@@ -619,13 +619,64 @@ if selected_page == "Dashboard":
     if st.button("＋ Create a new video", use_container_width=True):
         st.session_state.navigation = "Create Video"
         st.rerun()
-    st.subheader("Recent projects")
+    st.subheader("Production workflow")
+    st.caption(
+        "Track each project from its script through visuals, review and final render. "
+        "Progress is calculated from your saved project files and review status."
+    )
     if projects:
-        for p in projects[:5]:
-            st.write(
-                f"**{p['topic']}** · {p.get('platform') or ''} · "
-                f"Created {p.get('created') or ''}"
+        for p in projects[:8]:
+            project_assets = load_assets(p["id"])
+            script_ready = bool((p.get("script") or "").strip())
+            scenes_ready = bool((p.get("scenes") or "").strip())
+            visuals_ready = any(
+                Path(asset.get("filename") or "").exists()
+                and Path(asset.get("filename") or "").suffix.lower()
+                in [".png", ".jpg", ".jpeg", ".webp"]
+                for asset in project_assets
             )
+            reviewed = bool(p.get("approved"))
+            render_files = list(Path("dermastudio_renders").glob(
+                f"project_{p['id']}_*_phase7.mp4"
+            )) if Path("dermastudio_renders").exists() else []
+            rendered = any(file.is_file() and file.stat().st_size > 0 for file in render_files)
+            steps = [
+                ("Narration script saved", script_ready),
+                ("Scene plan saved", scenes_ready),
+                ("Visual assets ready", visuals_ready),
+                ("Clinical review marked complete", reviewed),
+                ("Final video rendered", rendered),
+            ]
+            completed = sum(1 for _, done in steps if done)
+            progress = completed / len(steps)
+            with st.expander(
+                f"{p['topic']} · {completed}/{len(steps)} stages complete",
+                expanded=(p["id"] == st.session_state.current_project_id),
+            ):
+                st.progress(progress, text=f"{round(progress * 100)}% complete")
+                for label, done in steps:
+                    st.write(("✓ " if done else "○ ") + label)
+                st.caption(
+                    f"{p.get('platform') or 'Platform not set'} · "
+                    f"Created {p.get('created') or 'date unavailable'} · "
+                    f"{len(project_assets)} saved visual(s)"
+                )
+                next_page = (
+                    "Video Editor" if script_ready and scenes_ready and visuals_ready
+                    else "Script Studio" if not script_ready or not scenes_ready
+                    else "Visual Studio" if not visuals_ready
+                    else "Script Studio" if not reviewed
+                    else "Video Editor" if not rendered
+                    else "Publishing Kit"
+                )
+                if st.button(
+                    f"Continue in {next_page}",
+                    key=f"dashboard_continue_{p['id']}",
+                    use_container_width=True,
+                ):
+                    st.session_state.current_project_id = p["id"]
+                    st.session_state.navigation = next_page
+                    st.rerun()
     else:
         st.info("No projects yet. Create your first video project.")
 
