@@ -399,6 +399,78 @@ def _scene_durations_from_alignment(scenes, narration_path, transition, audio_du
         return None
 
 
+
+def generate_thumbnail(image_path, output_path, title, subtitle="Dermatology education"):
+    """Create a clean social thumbnail from a selected scene image using FFmpeg."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg is required to create a thumbnail.")
+    def esc(value):
+        return (str(value).replace("\\", r"\\").replace(":", r"\\:")
+                .replace("'", r"\\'").replace(",", r"\\,")
+                .replace("%", r"\\%").replace("[", r"\\[")
+                .replace("]", r"\\]"))
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    safe_title = esc((title or "Dermatology").strip()[:70])
+    safe_subtitle = esc((subtitle or "").strip()[:90])
+    vf = (
+        "scale=1080:1920:force_original_aspect_ratio=increase,"
+        "crop=1080:1920,drawbox=x=0:y=1250:w=1080:h=670:color=black@0.58:t=fill,"
+        f"drawtext=text='{safe_title}':fontcolor=white:fontsize=64:"
+        "line_spacing=12:x=70:y=1390:"
+        "shadowcolor=black:shadowx=2:shadowy=2,"
+        f"drawtext=text='{safe_subtitle}':fontcolor=white:fontsize=34:"
+        "x=72:y=1650:shadowcolor=black:shadowx=2:shadowy=2"
+    )
+    _run([ffmpeg, "-y", "-i", str(Path(image_path).resolve()),
+          "-vf", vf, "-frames:v", "1", "-q:v", "2", str(output_path)])
+    return output_path
+
+
+def inspect_render(output_path, expected_ratio=None, subtitle_path=None):
+    """Return a non-clinical technical quality report for a rendered MP4."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("FFprobe is missing. Install FFmpeg first.")
+    result = subprocess.run(
+        [ffprobe, "-v", "error", "-show_streams", "-show_format",
+         "-of", "json", str(output_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Could not inspect the rendered video.")
+    data = json.loads(result.stdout)
+    streams = data.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    fmt = data.get("format", {})
+    width, height = int(video.get("width", 0)), int(video.get("height", 0))
+    duration = float(fmt.get("duration") or 0)
+    report = {
+        "duration_seconds": round(duration, 2),
+        "resolution": f"{width} × {height}" if width and height else "Unknown",
+        "video_codec": video.get("codec_name", "Unknown"),
+        "audio_present": bool(audio),
+        "audio_codec": audio.get("codec_name", "None") if audio else "None",
+        "file_size_mb": round(Path(output_path).stat().st_size / (1024 * 1024), 2),
+        "subtitles_file": bool(subtitle_path and Path(subtitle_path).exists()
+                               and Path(subtitle_path).stat().st_size > 0),
+    }
+    expected = {"9:16": (1080,1920), "16:9": (1920,1080), "1:1": (1080,1080)}
+    checks = [
+        ("Video stream detected", bool(video)),
+        ("Resolution matches selected format",
+         not expected_ratio or (width, height) == expected.get(expected_ratio)),
+        ("Audio track present", bool(audio)),
+        ("Video duration is greater than zero", duration > 0),
+        ("Subtitle file created", report["subtitles_file"]),
+    ]
+    report["checks"] = checks
+    report["passed"] = all(ok for _, ok in checks)
+    return report
+
+
 def render_video(
     scenes,
     image_paths,
@@ -411,6 +483,11 @@ def render_video(
     subtitle_position="Bottom",
     subtitle_animation="Fade",
     subtitle_font_family="DejaVu Sans",
+    motion_style="Gentle zoom",
+    transition_style="Fade",
+    voice_volume=1.0,
+    music_volume=0.12,
+    audio_fade=0.8,
 ):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -430,6 +507,14 @@ def render_video(
     width, height = sizes[ratio]
     fps = 30
     transition_duration = max(0.0, min(float(transition_duration), 1.5))
+    transition_styles = {
+        "Fade": "fade", "Dissolve": "dissolve", "Wipe left": "wipeleft",
+        "Slide left": "slideleft", "Circle open": "circleopen",
+    }
+    xfade_style = transition_styles.get(transition_style, "fade")
+    voice_volume = max(0.0, min(float(voice_volume), 2.0))
+    music_volume = max(0.0, min(float(music_volume), 1.0))
+    audio_fade = max(0.0, min(float(audio_fade), 5.0))
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -507,12 +592,20 @@ def render_video(
 
             direction = 1 if index % 2 == 0 else -1
 
-            zoom = "min(zoom+0.00135,1.18)"
+            motion_presets = {
+                "Gentle zoom": ("min(zoom+0.0011,1.16)", 0.010, 0.008),
+                "Dynamic zoom": ("min(zoom+0.0022,1.24)", 0.018, 0.014),
+                "Slow pan": ("1.10", 0.020, 0.014),
+                "Static": ("1.0", 0.0, 0.0),
+            }
+            zoom, pan_x, pan_y = motion_presets.get(
+                motion_style, motion_presets["Gentle zoom"]
+            )
             x_position = (
-                f"iw/2-(iw/zoom/2)+sin(on/65)*iw*0.014*{direction}"
+                f"iw/2-(iw/zoom/2)+sin(on/65)*iw*{pan_x}*{direction}"
             )
             y_position = (
-                "ih/2-(ih/zoom/2)+cos(on/80)*ih*0.012"
+                f"ih/2-(ih/zoom/2)+cos(on/80)*ih*{pan_y}"
             )
 
             segment_filter = (
@@ -565,7 +658,7 @@ def render_video(
             next_input += 1
 
         if music_path:
-            command.extend(["-i", str(Path(music_path).resolve())])
+            command.extend(["-stream_loop", "-1", "-i", str(Path(music_path).resolve())])
             audio_inputs.append((next_input, "music"))
 
         filters = []
@@ -584,7 +677,7 @@ def render_video(
 
             filters.append(
                 f"{previous}[v{i}]"
-                f"xfade=transition=fade:"
+                f"xfade=transition={xfade_style}:"
                 f"duration={transition:.3f}:"
                 f"offset={offset:.3f}{current}"
             )
@@ -617,12 +710,12 @@ def render_video(
             filters.append(
                 f"[{voice_index}:a]"
                 "aformat=sample_rates=44100:channel_layouts=stereo,"
-                "volume=1.0[voice];"
+                f"volume={voice_volume:.3f},afade=t=in:st=0:d={audio_fade:.2f}[voice];"
                 f"[{music_index}:a]"
                 "aformat=sample_rates=44100:channel_layouts=stereo,"
-                "volume=0.12[music];"
+                f"volume={music_volume:.3f},afade=t=in:st=0:d={audio_fade:.2f}[music];"
                 "[voice][music]amix=inputs=2:duration=first:"
-                "dropout_transition=2,"
+                f"dropout_transition=2,afade=t=out:st={max(0.0, audio_duration-audio_fade):.3f}:d={audio_fade:.2f},"
                 "alimiter=limit=0.95[aout]"
             )
         elif narration_path:
@@ -630,14 +723,17 @@ def render_video(
             filters.append(
                 f"[{voice_index}:a]"
                 "aformat=sample_rates=44100:channel_layouts=stereo,"
-                "volume=1.0,alimiter=limit=0.95[aout]"
+                f"volume={voice_volume:.3f},afade=t=in:st=0:d={audio_fade:.2f},"
+                f"afade=t=out:st={max(0.0, _probe_duration(narration_path)-audio_fade):.3f}:d={audio_fade:.2f},"
+                "alimiter=limit=0.95[aout]"
             )
         elif music_path:
             music_index = audio_inputs[0][0]
             filters.append(
                 f"[{music_index}:a]"
                 "aformat=sample_rates=44100:channel_layouts=stereo,"
-                "volume=0.18,alimiter=limit=0.95[aout]"
+                f"volume={music_volume:.3f},afade=t=in:st=0:d={audio_fade:.2f},"
+                "alimiter=limit=0.95[aout]"
             )
 
         command.extend(["-filter_complex", ";".join(filters)])
