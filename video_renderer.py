@@ -506,7 +506,7 @@ def render_video(
 
     width, height = sizes[ratio]
     fps = 30
-    transition_duration = max(0.0, min(float(transition_duration), 1.5))
+    transition_duration = max(0.05, min(float(transition_duration), 1.5))
     transition_styles = {
         "Fade": "fade", "Dissolve": "dissolve", "Wipe left": "wipeleft",
         "Slide left": "slideleft", "Circle open": "circleopen",
@@ -514,7 +514,7 @@ def render_video(
     xfade_style = transition_styles.get(transition_style, "fade")
     voice_volume = max(0.0, min(float(voice_volume), 2.0))
     music_volume = max(0.0, min(float(music_volume), 1.0))
-    audio_fade = max(0.0, min(float(audio_fade), 5.0))
+    audio_fade = max(0.05, min(float(audio_fade), 5.0))
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
