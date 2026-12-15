@@ -176,7 +176,7 @@ def load_assets(project_id=None, search_text=""):
 
 
 def save_asset(project_id, image_bytes, prompt, visual_style,
-               source="Cloudflare", title=None, extension=".png"):
+               source="Gemini", title=None, extension=".png"):
     folder = ASSET_DIR / str(project_id)
     folder.mkdir(parents=True, exist_ok=True)
     extension = extension.lower()
@@ -710,8 +710,7 @@ elif selected_page == "Visual Studio":
             st.success(f"Gemini image model ready: {GEMINI_IMAGE_MODEL}")
         else:
             st.error(
-                "Cloudflare credentials missing. Check Codespaces Secrets "
-                "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN."
+                "Gemini API key missing. Add GEMINI_API_KEY to Codespaces Secrets."
             )
 
         tab_one, tab_batch, tab_scene_images, tab_planner, tab_gallery = st.tabs([
@@ -750,7 +749,7 @@ elif selected_page == "Visual Studio":
                 if not prompt.strip():
                     st.warning("Enter an image description.")
                 elif not gemini_ready():
-                    st.error("Cloudflare credentials are missing.")
+                    st.error("Gemini API key is missing.")
                 else:
                     width, height = dimensions[ratio]
                     final_prompt = (
@@ -794,7 +793,7 @@ elif selected_page == "Visual Studio":
                     st.warning("Enter at least one prompt.")
                 elif len(prompt_list) > 3:
                     st.warning("Batch generation is limited to 3 images per run.")
-                elif not cloudflare_ready():
+                elif not gemini_ready():
                     st.error("Cloudflare credentials are missing.")
                 else:
                     width, height = dimensions[batch_ratio]
@@ -807,7 +806,7 @@ elif selected_page == "Visual Studio":
                         )
                         try:
                             with st.spinner(f"Generating {index + 1}/{len(prompt_list)}..."):
-                                image_bytes = generate_cloudflare_image(
+                                image_bytes = generate_gemini_image(
                                     final_prompt, width, height, steps=4
                                 )
                                 save_asset(
@@ -884,7 +883,7 @@ elif selected_page == "Visual Studio":
                             f"Generate / Regenerate Scene {number}",
                             key=f"phase5_single_{project_id}_{number}",
                             use_container_width=True,
-                            disabled=not cloudflare_ready(),
+                            disabled=not gemini_ready(),
                         ):
                             prompt = st.session_state[prompt_key].strip()
                             if not prompt:
@@ -895,7 +894,7 @@ elif selected_page == "Visual Studio":
                                     with st.spinner(
                                         f"Generating scene {number}..."
                                     ):
-                                        image_bytes = generate_cloudflare_image(
+                                        image_bytes = generate_gemini_image(
                                             prompt, width, height, steps=4
                                         )
                                         asset_id = save_asset(
@@ -934,7 +933,7 @@ elif selected_page == "Visual Studio":
                     "Generate all selected scene images",
                     key=f"phase5_bulk_{project_id}",
                     use_container_width=True,
-                    disabled=not cloudflare_ready() or not selected_numbers,
+                    disabled=not gemini_ready() or not selected_numbers,
                 ):
                     if len(selected_numbers) > 10:
                         st.error(
@@ -963,7 +962,7 @@ elif selected_page == "Visual Studio":
                                     f"Generating scene {number} "
                                     f"({index + 1}/{len(selected_numbers)})..."
                                 ):
-                                    image_bytes = generate_cloudflare_image(
+                                    image_bytes = generate_gemini_image(
                                         prompt, width, height, steps=4
                                     )
                                     save_asset(
@@ -971,7 +970,7 @@ elif selected_page == "Visual Studio":
                                         image_bytes,
                                         prompt,
                                         "Scene visual",
-                                        source="Cloudflare scene generation",
+                                        source="Gemini scene generation",
                                         title=(
                                             f"Scene {number:02d} - "
                                             f"{scene['title'][:40]}"
@@ -997,9 +996,7 @@ elif selected_page == "Visual Studio":
                 st.subheader("Generated scene images")
                 scene_assets = [
                     item for item in load_assets(project_id)
-                    if (item.get("source") or "").startswith(
-                        "Cloudflare scene generation"
-                    )
+                    if (item.get("source") or "").startswith(("Cloudflare scene generation", "Gemini scene generation"))
                 ]
 
                 if not scene_assets:
@@ -1189,9 +1186,7 @@ elif selected_page == "Video Editor":
         st.subheader(project["topic"])
         editor_scene_assets = [
             item for item in load_assets(project["id"])
-            if (item.get("source") or "").startswith(
-                "Cloudflare scene generation"
-            )
+            if (item.get("source") or "").startswith(("Cloudflare scene generation", "Gemini scene generation"))
         ]
         st.subheader("Generated scene visuals")
         if editor_scene_assets:
