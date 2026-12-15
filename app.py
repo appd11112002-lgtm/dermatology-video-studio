@@ -1,6 +1,8 @@
 import streamlit as st
 import sqlite3
 import os
+import io
+import zipfile
 import json
 import base64
 import urllib.request
@@ -1474,6 +1476,57 @@ elif selected_page == "Video Editor":
                             mime="text/plain",
                             key=f"phase7_srt_{project['id']}",
                         )
+
+                    # Build an editing handoff bundle. Instagram Edits imports
+                    # individual media files, not a ZIP project; this bundle
+                    # keeps all source media together for manual import.
+                    bundle_buffer = io.BytesIO()
+                    included = set()
+                    with zipfile.ZipFile(bundle_buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+                        def add_bundle_file(file_path, archive_name):
+                            path = Path(file_path) if file_path else None
+                            if path and path.exists() and path.is_file():
+                                key = str(path.resolve())
+                                if key not in included:
+                                    bundle.write(path, archive_name)
+                                    included.add(key)
+
+                        add_bundle_file(output, f"01_Final_Video/{output.name}")
+                        add_bundle_file(voice_path, "02_Narration/narration_audio" + Path(voice_path).suffix)
+                        add_bundle_file(music_path, "03_Background_Music/" + Path(music_path).name if music_path else None)
+                        add_bundle_file(subtitle_file, "04_Subtitles/" + subtitle_file.name)
+
+                        for index, image_file in enumerate(selected_images, start=1):
+                            add_bundle_file(
+                                image_file,
+                                f"05_Scene_Images/scene_{index:02d}" + Path(image_file).suffix,
+                            )
+
+                        bundle.writestr("06_Project_Text/narration_script.txt", saved.get("script") or "")
+                        bundle.writestr("06_Project_Text/scene_plan.txt", saved.get("scenes") or "")
+                        bundle.writestr(
+                            "README_IMPORT_TO_EDITS.txt",
+                            "INSTAGRAM EDITS HANDOFF\\n\\n"
+                            "1. Extract this ZIP on your phone.\\n"
+                            "2. Open Instagram Edits and create a new project.\\n"
+                            "3. Import 01_Final_Video for quick fine-tuning, OR import "
+                            "the scene images and narration separately to rebuild/edit.\\n"
+                            "4. The SRT file is provided as a reference; Edits may not "
+                            "import SRT captions as editable captions, so add or recreate "
+                            "captions inside Edits if needed.\\n\\n"
+                            "The ZIP is a media handoff bundle, not a native Edits project. "
+                            "The final MP4 is flattened; separate source files are included "
+                            "where available. Review medical content before publishing.\\n",
+                        )
+
+                    st.download_button(
+                        "📦 Export for Instagram Edits (ZIP)",
+                        data=bundle_buffer.getvalue(),
+                        file_name=f"DermaStudio_Edits_Project_{project['id']}.zip",
+                        mime="application/zip",
+                        key=f"phase7_edits_bundle_{project['id']}",
+                        use_container_width=True,
+                    )
 
                 except Exception as exc:
                     st.error(f"Video generation failed: {exc}")
