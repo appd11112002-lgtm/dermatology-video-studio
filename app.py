@@ -2306,7 +2306,6 @@ elif selected_page == "Video Editor":
                         )
 
                     st.success("Your video has been rendered successfully.")
-                    st.video(str(output))
 
                     # Phase 8 technical quality report (not a clinical review).
                     subtitle_file = output.with_suffix(".srt")
@@ -2345,14 +2344,6 @@ elif selected_page == "Video Editor":
                         )
                     except Exception as thumb_error:
                         st.warning(f"Thumbnail could not be generated: {thumb_error}")
-
-                    st.download_button(
-                        "⬇️ Download finished MP4",
-                        data=output.read_bytes(),
-                        file_name=output.name,
-                        mime="video/mp4",
-                        key=f"phase7_download_{project['id']}",
-                    )
 
                     subtitle_file = output.with_suffix(".srt")
                     if subtitle_file.exists() and subtitle_file.stat().st_size:
@@ -2462,6 +2453,33 @@ elif selected_page == "Video Editor":
 
                 except Exception as exc:
                     st.error(f"Video generation failed: {exc}")
+
+        # Keep the latest rendered reel visible after Streamlit reruns,
+        # including after the user taps a download button.
+        render_dir = Path("dermastudio_renders")
+        saved_renders = sorted(
+            render_dir.glob(f"project_{project['id']}_*_phase7.mp4"),
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        ) if render_dir.exists() else []
+        if saved_renders:
+            latest_render = saved_renders[0]
+            st.divider()
+            st.subheader("🎬 Saved video for this project")
+            st.video(str(latest_render))
+            st.download_button(
+                "⬇️ Download finished MP4",
+                data=latest_render.read_bytes(),
+                file_name=latest_render.name,
+                mime="video/mp4",
+                key=f"phase7_download_saved_{project['id']}",
+                use_container_width=True,
+            )
+            st.caption(
+                "This rendered video is kept in the project render folder. "
+                "The My Assets gallery currently lists visual assets (images), "
+                "not finished MP4 renders."
+            )
 
     st.info(
         "Review the finished video before publishing. AI narration subtitles "
