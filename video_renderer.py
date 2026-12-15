@@ -252,6 +252,62 @@ def _escape_filter_path(path):
     return value
 
 
+def _srt_to_ass(srt_path, ass_path, width, height, font_size, position, animation):
+    """Convert synchronized SRT cues to styled ASS subtitles with optional entrance effects."""
+    raw = Path(srt_path).read_text(encoding="utf-8")
+    blocks = re.split(r"\n\s*\n", raw.strip())
+    alignment = {"Bottom": 2, "Centre": 5, "Top": 8}.get(position, 2)
+    margin_v = max(55, int(height * 0.055))
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {width}
+PlayResY: {height}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,{int(font_size)},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,{alignment},55,55,{margin_v},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    events = []
+    for block in blocks:
+        lines = block.splitlines()
+        if len(lines) < 3:
+            continue
+        timing = next((line for line in lines if "-->" in line), None)
+        if not timing:
+            continue
+        start_text, end_text = [part.strip() for part in timing.split("-->", 1)]
+
+        def to_ass_time(value):
+            hours, minutes, rest = value.replace(",", ".").split(":")
+            seconds, fraction = (rest.split(".") + ["0"])[:2]
+            centiseconds = int(round(float("0." + fraction) * 100))
+            return f"{int(hours)}:{int(minutes):02}:{int(seconds):02}.{centiseconds:02}"
+
+        text_start = lines.index(timing) + 1
+        caption = r"\N".join(lines[text_start:]).strip()
+        caption = caption.replace("{", r"\{").replace("}", r"\}")
+        effect = ""
+        if animation == "Fade":
+            effect = r"{\fad(160,100)}"
+        elif animation == "Pop":
+            effect = r"{\fscx75\fscy75\t(0,170,\fscx100\fscy100)}"
+        elif animation == "Slide up":
+            x = width // 2
+            y = height - margin_v if alignment == 2 else (height // 2 if alignment == 5 else margin_v)
+            effect = f"{{\\move({x},{y+35},{x},{y},0,220)}}"
+        events.append(
+            f"Dialogue: 0,{to_ass_time(start_text)},{to_ass_time(end_text)},"
+            f"Default,,0,0,0,,{effect}{caption}"
+        )
+    Path(ass_path).write_text(header + "\n".join(events) + "\n", encoding="utf-8")
+    return bool(events)
+
+
 def render_video(
     scenes,
     image_paths,
@@ -260,6 +316,9 @@ def render_video(
     narration_path=None,
     music_path=None,
     transition_duration=0.6,
+    subtitle_font_size=22,
+    subtitle_position="Bottom",
+    subtitle_animation="Fade",
 ):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -432,25 +491,21 @@ def render_video(
             )
             previous = current
 
-        # Burn subtitles directly into the MP4.
+        # Burn styled ASS subtitles into the MP4; cue timings remain unchanged.
         if subtitle_lines:
-            subtitle_file = _escape_filter_path(subtitle_path)
-            subtitle_style = (
-                "FontName=DejaVu Sans,"
-                "FontSize=30,"
-                "PrimaryColour=&H00FFFFFF,"
-                "OutlineColour=&H00000000,"
-                "BackColour=&H80000000,"
-                "BorderStyle=1,"
-                "Outline=2.5,"
-                "Shadow=0,"
-                "Alignment=2,"
-                "MarginV=110,"
-                "WrapStyle=2"
+            ass_path = output_path.with_suffix(".ass")
+            _srt_to_ass(
+                subtitle_path,
+                ass_path,
+                width,
+                height,
+                subtitle_font_size,
+                subtitle_position,
+                subtitle_animation,
             )
+            subtitle_file = _escape_filter_path(ass_path)
             filters.append(
-                f"{previous}subtitles=filename='{subtitle_file}':"
-                f"force_style='{subtitle_style}'[vout]"
+                f"{previous}subtitles=filename='{subtitle_file}'[vout]"
             )
         else:
             filters.append(f"{previous}null[vout]")
