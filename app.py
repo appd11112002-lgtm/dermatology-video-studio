@@ -1202,12 +1202,15 @@ elif selected_page == "Video Editor":
                 mime="text/plain",
             )
     # PHASE 7: AUTOMATED VIDEO PRODUCTION
-    from video_renderer import (
-        parse_scene_plan,
-        render_video,
-        get_elevenlabs_voices,
-        generate_elevenlabs_narration,
-    )
+    # Reload the renderer on Streamlit reruns so updated function signatures
+    # are not hidden by Python's module cache.
+    import importlib as _importlib
+    import video_renderer as _video_renderer
+    _video_renderer = _importlib.reload(_video_renderer)
+    parse_scene_plan = _video_renderer.parse_scene_plan
+    render_video = _video_renderer.render_video
+    get_elevenlabs_voices = _video_renderer.get_elevenlabs_voices
+    generate_elevenlabs_narration = _video_renderer.generate_elevenlabs_narration
     import shutil as _shutil
 
     st.divider()
