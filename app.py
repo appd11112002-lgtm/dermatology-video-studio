@@ -76,6 +76,31 @@ def init_database():
                 FOREIGN KEY(project_id) REFERENCES projects(id)
             )
         """)
+        # Non-destructive migration for databases created by older app versions.
+        # Add any missing project fields in place; never drop or recreate user data.
+        project_columns = {
+            row["name"] for row in
+            conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        required_project_columns = {
+            "topic": "TEXT NOT NULL DEFAULT ''",
+            "language": "TEXT",
+            "duration": "INTEGER",
+            "platform": "TEXT",
+            "style": "TEXT",
+            "audience": "TEXT",
+            "created": "TEXT",
+            "prompt": "TEXT DEFAULT ''",
+            "script": "TEXT DEFAULT ''",
+            "scenes": "TEXT DEFAULT ''",
+            "approved": "INTEGER DEFAULT 0",
+        }
+        for column_name, column_type in required_project_columns.items():
+            if column_name not in project_columns:
+                conn.execute(
+                    f"ALTER TABLE projects ADD COLUMN {column_name} {column_type}"
+                )
+
         # Safe migration: add title to old databases without deleting anything.
         columns = {
             row["name"] for row in
