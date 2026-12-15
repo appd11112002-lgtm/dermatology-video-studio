@@ -1,6 +1,7 @@
 import streamlit as st
 import sqlite3
 import os
+import html
 import io
 import zipfile
 import json
@@ -1251,27 +1252,77 @@ elif selected_page == "Video Editor":
         )
 
         st.subheader("Subtitle style")
+        subtitle_font_family = st.selectbox(
+            "Subtitle font",
+            ["DejaVu Sans", "Liberation Sans", "Lato", "DejaVu Sans Condensed",
+             "DejaVu Serif", "Liberation Serif", "DejaVu Sans Mono"],
+            index=0,
+            key=f"phase7_subtitle_font_{project['id']}",
+        )
         subtitle_font_size = st.slider(
-            "Font size",
-            min_value=14,
-            max_value=48,
-            value=22,
-            step=1,
+            "Font size", min_value=14, max_value=48, value=22, step=1,
             help="Choose a readable subtitle size. The default is intentionally compact.",
             key=f"phase7_subtitle_size_{project['id']}",
         )
         subtitle_position = st.selectbox(
-            "Subtitle position",
-            ["Bottom", "Centre", "Top"],
-            index=0,
+            "Subtitle position", ["Bottom", "Centre", "Top"], index=0,
             key=f"phase7_subtitle_position_{project['id']}",
         )
         subtitle_animation = st.selectbox(
             "Subtitle animation",
-            ["None", "Fade", "Pop", "Slide up"],
+            ["None", "Fade", "Pop", "Slide up", "Slide down", "Slide left", "Zoom in", "Bounce"],
             index=1,
             key=f"phase7_subtitle_animation_{project['id']}",
         )
+
+        preview_text = next(
+            (scene.get("narration", "").strip() for scene in scene_items
+             if scene.get("narration", "").strip()),
+            "Your subtitles will look like this",
+        )
+        preview_text = " ".join(preview_text.split())
+        if len(preview_text) > 105:
+            preview_text = preview_text[:102].rsplit(" ", 1)[0] + "..."
+        preview_text_html = html.escape(preview_text)
+        preview_font_css = {
+            "DejaVu Sans": "'DejaVu Sans', Arial, sans-serif",
+            "Liberation Sans": "'Liberation Sans', Arial, sans-serif",
+            "Lato": "Lato, Arial, sans-serif",
+            "DejaVu Sans Condensed": "'DejaVu Sans', Arial, sans-serif",
+            "DejaVu Serif": "Georgia, serif",
+            "Liberation Serif": "'Liberation Serif', Georgia, serif",
+            "DejaVu Sans Mono": "'DejaVu Sans Mono', monospace",
+        }.get(subtitle_font_family, "Arial, sans-serif")
+        preview_vertical = {"Bottom": "flex-end", "Centre": "center", "Top": "flex-start"}[subtitle_position]
+        preview_animation_css = {
+            "None": "none",
+            "Fade": "subtitleFade 1.8s ease-in-out infinite",
+            "Pop": "subtitlePop 1.8s ease-in-out infinite",
+            "Slide up": "subtitleUp 1.8s ease-in-out infinite",
+            "Slide down": "subtitleDown 1.8s ease-in-out infinite",
+            "Slide left": "subtitleLeft 1.8s ease-in-out infinite",
+            "Zoom in": "subtitleZoom 1.8s ease-in-out infinite",
+            "Bounce": "subtitleBounce 1.8s ease-in-out infinite",
+        }[subtitle_animation]
+        st.markdown("**Live preview**")
+        st.markdown(
+            f"""
+            <style>
+            @keyframes subtitleFade {{ 0%,100% {{opacity:.35}} 25%,75% {{opacity:1}} }}
+            @keyframes subtitlePop {{ 0%,100% {{transform:scale(.82)}} 35%,75% {{transform:scale(1)}} }}
+            @keyframes subtitleUp {{ 0%,100% {{transform:translateY(18px);opacity:.4}} 35%,75% {{transform:translateY(0);opacity:1}} }}
+            @keyframes subtitleDown {{ 0%,100% {{transform:translateY(-18px);opacity:.4}} 35%,75% {{transform:translateY(0);opacity:1}} }}
+            @keyframes subtitleLeft {{ 0%,100% {{transform:translateX(24px);opacity:.4}} 35%,75% {{transform:translateX(0);opacity:1}} }}
+            @keyframes subtitleZoom {{ 0%,100% {{transform:scale(.65);opacity:.4}} 35%,75% {{transform:scale(1);opacity:1}} }}
+            @keyframes subtitleBounce {{ 0%,100% {{transform:translateY(0)}} 35% {{transform:translateY(-13px)}} 60% {{transform:translateY(0)}} 75% {{transform:translateY(-5px)}} }}
+            .derma-subtitle-stage {{height:230px;background:linear-gradient(135deg,#20242c,#414956);border-radius:12px;padding:18px;display:flex;flex-direction:column;justify-content:{preview_vertical};align-items:center;overflow:hidden;}}
+            .derma-subtitle-text {{font-family:{preview_font_css};font-size:{subtitle_font_size}px;color:white;font-weight:700;text-align:center;line-height:1.25;text-shadow:0 2px 3px #000,1px 1px 3px #000,-1px -1px 2px #000;max-width:95%;animation:{preview_animation_css};}}
+            </style>
+            <div class="derma-subtitle-stage"><div class="derma-subtitle-text">{preview_text_html}</div></div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.caption("Live preview updates as you change settings. The same style is applied to the rendered MP4.")
 
         selected_images = []
         asset_labels = {
@@ -1454,6 +1505,7 @@ elif selected_page == "Video Editor":
                             subtitle_font_size=subtitle_font_size,
                             subtitle_position=subtitle_position,
                             subtitle_animation=subtitle_animation,
+                            subtitle_font_family=subtitle_font_family,
                         )
 
                     st.success("Your video has been rendered successfully.")
