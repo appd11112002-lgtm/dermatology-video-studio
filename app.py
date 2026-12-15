@@ -1475,7 +1475,7 @@ elif selected_page == "Video Editor":
         st.subheader(project["topic"])
         editor_scene_assets = [
             item for item in load_assets(project["id"])
-            if (item.get("source") or "").startswith(("Cloudflare scene generation", "Gemini scene generation"))
+            if (item.get("source") or "").startswith(("Cloudflare scene generation", "Gemini scene generation", "Openverse"))
         ]
         st.subheader("Generated scene visuals")
         if editor_scene_assets:
@@ -1803,6 +1803,46 @@ elif selected_page == "Video Editor":
             "you own or are licensed to use."
         )
 
+        st.subheader("4. Publishing and clinical review")
+        script_is_approved = bool(saved.get("approved"))
+        if script_is_approved:
+            st.success("Script review marked complete in Script Studio.")
+        else:
+            st.warning(
+                "The script is not yet marked as clinically reviewed. "
+                "Return to Script Studio, complete the review, and save it."
+            )
+
+        review_col1, review_col2 = st.columns(2)
+        with review_col1:
+            claims_checked = st.checkbox(
+                "Clinical claims and references have been checked against reliable sources.",
+                key=f"preflight_claims_{project['id']}",
+            )
+            visuals_checked = st.checkbox(
+                "Every visual has been inspected for anatomical accuracy and context.",
+                key=f"preflight_visuals_{project['id']}",
+            )
+        with review_col2:
+            audio_checked = st.checkbox(
+                "Narration and subtitles have been reviewed for accuracy and synchronisation.",
+                key=f"preflight_audio_{project['id']}",
+            )
+            rights_checked = st.checkbox(
+                "All images, music and other media have appropriate reuse permissions and attribution.",
+                key=f"preflight_rights_{project['id']}",
+            )
+
+        final_review_complete = all([
+            script_is_approved, claims_checked, visuals_checked,
+            audio_checked, rights_checked,
+        ])
+        if not final_review_complete:
+            st.info(
+                "Complete the human review checklist before rendering. "
+                "This is a workflow safeguard, not an automated medical validation."
+            )
+
         if not _shutil.which("ffmpeg"):
             st.error(
                 "FFmpeg is not installed. In the Codespaces terminal run: "
@@ -1814,10 +1854,17 @@ elif selected_page == "Video Editor":
                 key=f"phase7_render_{project['id']}",
                 use_container_width=True,
                 disabled=(
-                    narration_mode == "Generate AI narration"
-                    and (
-                        not any(s.get("narration") for s in scene_items)
-                        or not voice_id
+                    not final_review_complete
+                    or (
+                        narration_mode == "Generate AI narration"
+                        and (
+                            not any(s.get("narration") for s in scene_items)
+                            or not voice_id
+                        )
+                    )
+                    or (
+                        narration_mode != "Generate AI narration"
+                        and voice_path is None
                     )
                 ),
             )
