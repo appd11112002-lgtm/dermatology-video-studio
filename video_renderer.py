@@ -159,7 +159,7 @@ def _build_word_subtitles(narration_path, output_path):
         return []
 
     aligned_text = "".join(chars)
-    words = list(re.finditer(r"\\S+", aligned_text))
+    words = list(re.finditer(r"\S+", aligned_text))
     groups, current = [], []
     for word in words:
         first, last = word.start(), word.end() - 1
@@ -183,7 +183,7 @@ def _build_word_subtitles(narration_path, output_path):
         if len(phrase) > 34:
             parts = phrase.split()
             middle = max(1, len(parts) // 2)
-            phrase = " ".join(parts[:middle]) + "\\n" + " ".join(parts[middle:])
+            phrase = " ".join(parts[:middle]) + "\n" + " ".join(parts[middle:])
         start = max(0.0, group[0]["start"])
         end = max(start + 0.35, group[-1]["end"] + 0.12)
         output.extend([
