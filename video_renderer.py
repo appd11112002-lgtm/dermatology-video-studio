@@ -316,6 +316,89 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return bool(events)
 
 
+
+def _scene_durations_from_alignment(scenes, narration_path, transition, audio_duration):
+    """Map each scene to its actual narration timing when ElevenLabs alignment exists.
+
+    Scene narration is matched in order against the word-level alignment. The
+    resulting clip lengths include the outgoing crossfade so each next scene
+    begins at the start of its own spoken narration.
+    """
+    if not narration_path:
+        return None
+    timing_path = Path(str(narration_path) + ".alignment.json")
+    if not timing_path.exists():
+        return None
+    try:
+        data = json.loads(timing_path.read_text(encoding="utf-8"))
+        alignment = data.get("alignment") or {}
+        chars = alignment.get("characters") or []
+        starts = alignment.get("character_start_times_seconds") or []
+        ends = alignment.get("character_end_times_seconds") or []
+        if not chars or not (len(chars) == len(starts) == len(ends)):
+            return None
+
+        aligned_text = "".join(chars)
+        aligned_words = list(re.finditer(r"\\S+", aligned_text))
+        if not aligned_words:
+            return None
+
+        def clean_token(value):
+            return re.sub(r"[^\\w']", "", value, flags=re.UNICODE).casefold()
+
+        aligned_tokens = [clean_token(match.group(0)) for match in aligned_words]
+        scene_starts = []
+        cursor = 0
+        for scene in scenes:
+            expected = [
+                clean_token(token)
+                for token in re.findall(r"\\S+", scene.get("narration") or "")
+            ]
+            expected = [token for token in expected if token]
+            if not expected:
+                return None
+
+            matched = []
+            for token in expected:
+                found = None
+                # Permit a small number of alignment-only token differences
+                # (for example punctuation or tokenization around apostrophes).
+                for candidate in range(cursor, min(len(aligned_words), cursor + 4)):
+                    if aligned_tokens[candidate] == token:
+                        found = candidate
+                        break
+                if found is None:
+                    return None
+                matched.append(found)
+                cursor = found + 1
+
+            first_match = aligned_words[matched[0]]
+            scene_starts.append(max(0.0, float(starts[first_match.start()])))
+
+        if not scene_starts or any(
+            scene_starts[i] <= scene_starts[i - 1]
+            for i in range(1, len(scene_starts))
+        ):
+            return None
+
+        scene_starts[0] = 0.0
+        durations = []
+        for index, start in enumerate(scene_starts):
+            if index < len(scene_starts) - 1:
+                duration = scene_starts[index + 1] - start + transition
+            else:
+                duration = audio_duration - start
+            if duration <= 0.25:
+                return None
+            durations.append(duration)
+
+        # The timeline's crossfades subtract one transition per scene boundary,
+        # so these clip lengths finish at the exact narration duration.
+        return durations
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        return None
+
+
 def render_video(
     scenes,
     image_paths,
@@ -365,9 +448,16 @@ def render_video(
 
     if narration_path:
         audio_duration = _probe_duration(narration_path)
-        desired_scene_sum = audio_duration + transition * (len(scenes) - 1)
-        factor = desired_scene_sum / sum(base_durations)
-        durations = [d * factor for d in base_durations]
+        # Prefer true scene-by-scene ElevenLabs word timings. If the narration
+        # was uploaded or alignment cannot be matched safely, retain the
+        # duration-weighted fallback so rendering remains reliable.
+        durations = _scene_durations_from_alignment(
+            scenes, narration_path, transition, audio_duration
+        )
+        if durations is None:
+            desired_scene_sum = audio_duration + transition * (len(scenes) - 1)
+            factor = desired_scene_sum / sum(base_durations)
+            durations = [d * factor for d in base_durations]
     else:
         durations = base_durations
 
