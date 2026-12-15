@@ -1263,7 +1263,7 @@ elif selected_page == "Video Editor":
             index=0, key=f"phase8_transition_{project['id']}",
         )
         transition_duration = st.slider(
-            "Transition duration (seconds)", 0.0, 1.5, 0.6, 0.1,
+            "Transition duration (seconds)", 0.1, 1.5, 0.6, 0.1,
             key=f"phase8_transition_duration_{project['id']}",
         )
         audio_col1, audio_col2 = st.columns(2)
@@ -1278,7 +1278,7 @@ elif selected_page == "Video Editor":
                 key=f"phase8_music_volume_{project['id']}",
             )
         audio_fade = st.slider(
-            "Audio fade in/out (seconds)", 0.0, 5.0, 0.8, 0.1,
+            "Audio fade in/out (seconds)", 0.1, 5.0, 0.8, 0.1,
             key=f"phase8_audio_fade_{project['id']}",
         )
 
