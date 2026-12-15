@@ -146,6 +146,7 @@ def save_project(data):
             "created": now.strftime("%d %b %Y, %I:%M %p"),
             "created_at": now.isoformat(timespec="seconds"),
             "updated_at": now.isoformat(timespec="seconds"),
+            "data": json.dumps(data, ensure_ascii=False),
         }
         insert_columns = [
             name for name in values_by_column if name in columns
