@@ -584,12 +584,13 @@ def render_video(
             frames = max(2, int(round(duration * fps)))
             safe_duration = frames / fps
 
-            # Keep the complete image visible over a blurred, full-frame background.
-            # This avoids cutting off important parts of square/landscape illustrations.
+            # Preserve the complete source image as the foreground.
+            # Oversized foreground scaling can crop important anatomy and context.
+            # A softly blurred background fills the remaining canvas for every ratio.
             bg_width = width * 2
             bg_height = height * 2
-            fg_width = int(width * 1.8)
-            fg_height = int(height * 1.8)
+            fg_width = int(width * 0.94)
+            fg_height = int(height * 0.94)
 
             direction = 1 if index % 2 == 0 else -1
 
@@ -623,7 +624,9 @@ def render_video(
                 f"crop={bg_width}:{bg_height},"
                 "boxblur=40:2,eq=brightness=-0.18[bg2];"
                 f"[fg]scale={fg_width}:{fg_height}:"
-                "force_original_aspect_ratio=decrease[fg2];"
+                "force_original_aspect_ratio=decrease,"
+                "eq=contrast=1.025:saturation=1.045:brightness=0.003,"
+                "unsharp=5:5:0.35:3:3:0.0[fg2];"
                 "[bg2][fg2]overlay=(W-w)/2:(H-h)/2,"
                 "zoompan="
                 f"z='{zoom}':"
