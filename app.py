@@ -394,8 +394,7 @@ def generate_gemini_image(prompt, width, height, steps=4):
         raise RuntimeError(f"Could not connect to Gemini: {exc.reason}") from exc
 
 
-# Cloudflare is retained as a legacy provider so existing setup and saved assets
-# remain untouched. New image generation uses Gemini by default.
+# Existing Cloudflare-generated assets remain available; all new image generation uses Gemini.
 \n\n# ----------------------------- SESSION / HELPERS -----------------------------
 
 if "navigation" not in st.session_state:
@@ -794,7 +793,7 @@ elif selected_page == "Visual Studio":
                 elif len(prompt_list) > 3:
                     st.warning("Batch generation is limited to 3 images per run.")
                 elif not gemini_ready():
-                    st.error("Cloudflare credentials are missing.")
+                    st.error("Gemini API key is missing.")
                 else:
                     width, height = dimensions[batch_ratio]
                     progress = st.progress(0)
