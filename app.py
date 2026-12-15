@@ -1245,6 +1245,29 @@ elif selected_page == "Video Editor":
             key=f"phase7_ratio_{project['id']}",
         )
 
+        st.subheader("Subtitle style")
+        subtitle_font_size = st.slider(
+            "Font size",
+            min_value=14,
+            max_value=48,
+            value=22,
+            step=1,
+            help="Choose a readable subtitle size. The default is intentionally compact.",
+            key=f"phase7_subtitle_size_{project['id']}",
+        )
+        subtitle_position = st.selectbox(
+            "Subtitle position",
+            ["Bottom", "Centre", "Top"],
+            index=0,
+            key=f"phase7_subtitle_position_{project['id']}",
+        )
+        subtitle_animation = st.selectbox(
+            "Subtitle animation",
+            ["None", "Fade", "Pop", "Slide up"],
+            index=1,
+            key=f"phase7_subtitle_animation_{project['id']}",
+        )
+
         selected_images = []
         asset_labels = {
             f"Asset #{a['id']} — {a.get('title') or Path(a['filename']).name}": a
@@ -1423,6 +1446,9 @@ elif selected_page == "Video Editor":
                             ratio_label,
                             voice_path,
                             music_path,
+                            subtitle_font_size=subtitle_font_size,
+                            subtitle_position=subtitle_position,
+                            subtitle_animation=subtitle_animation,
                         )
 
                     st.success("Your video has been rendered successfully.")
@@ -1439,7 +1465,7 @@ elif selected_page == "Video Editor":
                     subtitle_file = output.with_suffix(".srt")
                     if subtitle_file.exists() and subtitle_file.stat().st_size:
                         st.download_button(
-                            "⬇️ Download estimated subtitles (.srt)",
+                            "⬇️ Download subtitles (.srt)",
                             data=subtitle_file.read_bytes(),
                             file_name=subtitle_file.name,
                             mime="text/plain",
@@ -1450,9 +1476,10 @@ elif selected_page == "Video Editor":
                     st.error(f"Video generation failed: {exc}")
 
     st.info(
-        "Review the finished video before publishing. Scene subtitles "
-        "are estimated from scene durations, not word-level alignment. "
-        "Verify all medical narration, subtitles and illustrations."
+        "Review the finished video before publishing. AI narration subtitles "
+        "use ElevenLabs word-level timing; uploaded-audio subtitles use "
+        "estimated scene timing. Verify all medical narration, subtitles "
+        "and illustrations."
     )
 
 
