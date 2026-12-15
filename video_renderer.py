@@ -27,20 +27,28 @@ def parse_scene_plan(text):
             r"(?im)^\s*Duration\s*:\s*([\d.]+)",
             body
         )
+        # Narration may span multiple lines. Capture it until the next
+        # scene field (for example Visual or On-screen text), then normalize
+        # whitespace so TTS and subtitle rendering receive complete text.
         narration_match = re.search(
-            r"(?im)^\s*Narration\s*:\s*(.+)$",
-            body
+            r"(?ims)^\s*Narration\s*:\s*(.*?)"
+            r"(?=^\s*(?:Duration|Visuals?|Shot|Image|B-roll|"
+            r"On[- ]screen\s+text|Music|Transition)\s*:|\Z)",
+            body,
         )
 
         duration = float(duration_match.group(1)) if duration_match else 8.0
         duration = max(2.0, min(duration, 120.0))
+        narration = (
+            re.sub(r"\s+", " ", narration_match.group(1)).strip()
+            if narration_match else ""
+        )
 
         scenes.append({
             "number": int(match.group(1)),
             "title": match.group(2).strip() or f"Scene {match.group(1)}",
             "duration": duration,
-            "narration": narration_match.group(1).strip()
-            if narration_match else "",
+            "narration": narration,
         })
 
     return scenes
