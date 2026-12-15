@@ -129,15 +129,33 @@ def load_projects():
 
 def save_project(data):
     with get_connection() as conn:
-        cur = conn.execute("""
-            INSERT INTO projects
-            (topic, language, duration, platform, style, audience, created)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (
-            data["topic"], data["language"], data["duration"],
-            data["platform"], data["style"], data["audience"],
-            datetime.now().strftime("%d %b %Y, %I:%M %p"),
-        ))
+        # Older databases may have a NOT NULL created_at column, while newer
+        # databases use created. Populate whichever timestamp columns exist.
+        columns = {
+            row["name"] for row in
+            conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        now = datetime.now()
+        values_by_column = {
+            "topic": data["topic"],
+            "language": data["language"],
+            "duration": data["duration"],
+            "platform": data["platform"],
+            "style": data["style"],
+            "audience": data["audience"],
+            "created": now.strftime("%d %b %Y, %I:%M %p"),
+            "created_at": now.isoformat(timespec="seconds"),
+        }
+        insert_columns = [
+            name for name in values_by_column if name in columns
+        ]
+        placeholders = ", ".join("?" for _ in insert_columns)
+        column_sql = ", ".join(insert_columns)
+        values = [values_by_column[name] for name in insert_columns]
+        cur = conn.execute(
+            f"INSERT INTO projects ({column_sql}) VALUES ({placeholders})",
+            values,
+        )
         return cur.lastrowid
 
 
