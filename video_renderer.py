@@ -252,7 +252,7 @@ def _escape_filter_path(path):
     return value
 
 
-def _srt_to_ass(srt_path, ass_path, width, height, font_size, position, animation):
+def _srt_to_ass(srt_path, ass_path, width, height, font_size, position, animation, font_family="DejaVu Sans"):
     """Convert synchronized SRT cues to styled ASS subtitles with optional entrance effects."""
     raw = Path(srt_path).read_text(encoding="utf-8")
     blocks = re.split(r"\n\s*\n", raw.strip())
@@ -267,7 +267,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,{int(font_size)},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,{alignment},55,55,{margin_v},1
+Style: Default,{font_family},{int(font_size)},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,{alignment},55,55,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -292,14 +292,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         caption = r"\N".join(lines[text_start:]).strip()
         caption = caption.replace("{", r"\{").replace("}", r"\}")
         effect = ""
+        x = width // 2
+        y = height - margin_v if alignment == 2 else (height // 2 if alignment == 5 else margin_v)
         if animation == "Fade":
             effect = r"{\fad(160,100)}"
         elif animation == "Pop":
             effect = r"{\fscx75\fscy75\t(0,170,\fscx100\fscy100)}"
         elif animation == "Slide up":
-            x = width // 2
-            y = height - margin_v if alignment == 2 else (height // 2 if alignment == 5 else margin_v)
             effect = f"{{\\move({x},{y+35},{x},{y},0,220)}}"
+        elif animation == "Slide down":
+            effect = f"{{\\move({x},{y-35},{x},{y},0,220)}}"
+        elif animation == "Slide left":
+            effect = f"{{\\move({x+45},{y},{x},{y},0,220)}}"
+        elif animation == "Zoom in":
+            effect = r"{\fscx60\fscy60\t(0,220,\fscx100\fscy100)}"
+        elif animation == "Bounce":
+            effect = f"{{\\move({x},{y+18},{x},{y},0,180)\\t(180,360,\\fscy108)\\t(360,520,\\fscy100)}}"
         events.append(
             f"Dialogue: 0,{to_ass_time(start_text)},{to_ass_time(end_text)},"
             f"Default,,0,0,0,,{effect}{caption}"
@@ -319,6 +327,7 @@ def render_video(
     subtitle_font_size=22,
     subtitle_position="Bottom",
     subtitle_animation="Fade",
+    subtitle_font_family="DejaVu Sans",
 ):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -502,6 +511,7 @@ def render_video(
                 subtitle_font_size,
                 subtitle_position,
                 subtitle_animation,
+                subtitle_font_family,
             )
             subtitle_file = _escape_filter_path(ass_path)
             filters.append(
