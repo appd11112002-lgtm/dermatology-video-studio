@@ -691,13 +691,17 @@ pages = [
     "Dashboard", "Create Video", "Script Studio", "Voice Studio",
     "Visual Studio", "Video Editor", "Publishing Kit", "My Projects",
 ]
-# Keep the requested destination separate from the radio widget's own state.
-# Buttons elsewhere can safely change "navigation"; it is copied into the
-# widget key before the radio is instantiated on the next rerun.
+# The radio widget is the source of truth for user taps. Buttons request
+# a destination through navigation_request, which is applied before the
+# radio widget is created on the next rerun.
+if "navigation_request" not in st.session_state:
+    st.session_state.navigation_request = None
 if "navigation_radio" not in st.session_state:
     st.session_state.navigation_radio = st.session_state.navigation
-elif st.session_state.navigation_radio != st.session_state.navigation:
-    st.session_state.navigation_radio = st.session_state.navigation
+if st.session_state.navigation_request is not None:
+    st.session_state.navigation_radio = st.session_state.navigation_request
+    st.session_state.navigation = st.session_state.navigation_request
+    st.session_state.navigation_request = None
 
 selected_page = st.radio(
     "Navigation", pages, horizontal=True,
@@ -731,7 +735,7 @@ if selected_page == "Dashboard":
             )
     st.subheader("Start creating")
     if st.button("＋ Create a new video", use_container_width=True):
-        st.session_state.navigation = "Create Video"
+        st.session_state.navigation_request = "Create Video"
         st.rerun()
     st.subheader("Production workflow")
     st.caption(
@@ -788,7 +792,7 @@ if selected_page == "Dashboard":
                     use_container_width=True,
                 ):
                     st.session_state.current_project_id = p["id"]
-                    st.session_state.navigation = next_page
+                    st.session_state.navigation_request = next_page
                     st.rerun()
     else:
         st.info("No projects yet. Create your first video project.")
@@ -2491,7 +2495,7 @@ elif selected_page == "My Projects":
             if st.button("Open in Script Studio", key=f"open_project_{p['id']}"):
                 st.session_state.current_project_id = p["id"]
                 st.session_state.script_editor_project_id = None
-                st.session_state.navigation = "Script Studio"
+                st.session_state.navigation_request = "Script Studio"
                 st.rerun()
             confirm = st.checkbox(
                 "I understand deleting this project also deletes its saved visuals",
