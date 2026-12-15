@@ -276,6 +276,36 @@ def parse_scene_blocks(scene_text, narration=""):
     return scenes
 
 
+def recommend_scene_motion(scene):
+    """Choose a free FFmpeg motion treatment from scene wording."""
+    text = " ".join([
+        str(scene.get("title") or ""),
+        str(scene.get("narration") or ""),
+        str(scene.get("body") or ""),
+    ]).casefold()
+    if any(word in text for word in (
+        "anatomy", "epiderm", "dermis", "hypoderm", "follicle",
+        "barrier", "histology", "cross-section", "layers",
+    )):
+        return "Slow pan"
+    if any(word in text for word in (
+        "mechanism", "pathway", "process", "cycle", "how it works",
+        "formation", "production", "sequence",
+    )):
+        return "Dynamic zoom"
+    if any(word in text for word in (
+        "routine", "application", "apply", "treatment", "product",
+        "steps", "morning", "evening",
+    )):
+        return "Slow pan"
+    if any(word in text for word in (
+        "intro", "introduction", "overview", "summary", "conclusion",
+        "takeaway", "myth", "fact",
+    )):
+        return "Dynamic zoom"
+    return "Gentle zoom"
+
+
 def make_scene_image_prompt(project, scene):
     body = scene.get("body", "").strip()
     visual = re.search(
@@ -1416,7 +1446,31 @@ elif selected_page == "Video Editor":
                     "Add one in Script Studio for AI voiceover and subtitles."
                 )
 
-        st.subheader("2. Narration")
+        st.subheader("2. Scene-aware motion director")
+        st.caption(
+            "Choose a motion treatment for each scene. Auto uses the scene's "
+            "topic to select a free FFmpeg pan/zoom effect; no video-generation "
+            "API or extra subscription is required."
+        )
+        scene_motion_styles = []
+        motion_choices = [
+            "Auto (scene-aware)", "Gentle zoom", "Dynamic zoom",
+            "Slow pan", "Static",
+        ]
+        for scene in scene_items:
+            suggested_motion = recommend_scene_motion(scene)
+            motion_choice = st.selectbox(
+                f"Scene {scene['number']}: {scene['title']} — suggested: {suggested_motion}",
+                motion_choices,
+                index=0,
+                key=f"phase9_scene_motion_{project['id']}_{scene['number']}",
+            )
+            scene_motion_styles.append(
+                suggested_motion if motion_choice == "Auto (scene-aware)"
+                else motion_choice
+            )
+
+        st.subheader("3. Narration")
         narration_mode = st.radio(
             "Choose narration source",
             ["Generate AI narration", "Upload my own narration"],
@@ -1562,6 +1616,7 @@ elif selected_page == "Video Editor":
                             subtitle_animation=subtitle_animation,
                             subtitle_font_family=subtitle_font_family,
                             motion_style=motion_style,
+                            scene_motion_styles=scene_motion_styles,
                             transition_style=transition_style,
                             transition_duration=transition_duration,
                             voice_volume=voice_volume,
