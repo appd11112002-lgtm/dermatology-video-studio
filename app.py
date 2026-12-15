@@ -6,6 +6,7 @@ import base64
 import urllib.request
 import urllib.error
 import shutil
+import re
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -234,6 +235,65 @@ def reuse_asset(asset_id, destination_project_id):
         title=row["title"] or "Reused visual",
         extension=source_path.suffix,
     )
+
+
+def parse_scene_blocks(scene_text, narration=""):
+    """Extract numbered scenes from a saved scene plan."""
+    text = (scene_text or "").strip()
+    if not text:
+        text = (narration or "").strip()
+    if not text:
+        return []
+
+    pattern = re.compile(
+        r"(?im)^\s*Scene\s+(\d+)\s*[:—-]?\s*(.*?)\s*$"
+    )
+    matches = list(pattern.finditer(text))
+    scenes = []
+
+    if matches:
+        for i, match in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            scenes.append({
+                "number": int(match.group(1)),
+                "title": match.group(2).strip() or f"Scene {match.group(1)}",
+                "body": text[match.end():end].strip(),
+            })
+    else:
+        blocks = [
+            item.strip()
+            for item in re.split(r"\n\s*\n", text)
+            if item.strip()
+        ]
+        scenes = [
+            {"number": i + 1, "title": f"Scene {i + 1}", "body": item}
+            for i, item in enumerate(blocks)
+        ]
+
+    return scenes
+
+
+def make_scene_image_prompt(project, scene):
+    body = scene.get("body", "").strip()
+    visual = re.search(
+        r"(?im)^\s*(?:visuals?|shot|image|b-roll)\s*:\s*(.+)$",
+        body
+    )
+    direction = visual.group(1).strip() if visual else body
+
+    return (
+        "Create a polished educational dermatology video illustration. "
+        "This is illustrative educational media, not clinical evidence "
+        "or a diagnostic image. "
+        f"Topic: {project.get('topic', 'Dermatology education')}. "
+        f"Scene: {scene.get('title', 'Scene')}. "
+        f"Visual direction: {direction[:1100]}. "
+        "Use plausible anatomy, accurate educational context, clean "
+        "composition and professional lighting. No text, labels, logos, "
+        "watermarks or identifiable real patients. Avoid graphic injury. "
+        "Do not invent clinical findings."
+    )
+
 
 
 init_database()
@@ -623,8 +683,9 @@ elif selected_page == "Visual Studio":
                 "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN."
             )
 
-        tab_one, tab_batch, tab_planner, tab_gallery = st.tabs([
-            "Image Generator", "Batch Generator", "Scene Planner", "My Assets"
+        tab_one, tab_batch, tab_scene_images, tab_planner, tab_gallery = st.tabs([
+            "Image Generator", "Batch Generator", "Scene-to-Image",
+            "Scene Planner", "My Assets"
         ])
         dimensions = {
             "9:16 - Reels / Shorts": (768, 1360),
@@ -728,6 +789,209 @@ elif selected_page == "Visual Studio":
                             st.error(f"Image {index + 1} failed: {exc}")
                         progress.progress((index + 1) / len(prompt_list))
                     st.success(f"Saved {successes} of {len(prompt_list)} images.")
+
+
+        with tab_scene_images:
+            st.subheader("Automatic Scene-to-Image Studio")
+            st.write(
+                "Generate a separate visual for each scene in your saved "
+                "scene breakdown. Edit prompts before generating."
+            )
+
+            saved_project = get_project(project_id) or {}
+            scene_items = parse_scene_blocks(
+                saved_project.get("scenes") or "",
+                saved_project.get("script") or "",
+            )
+
+            if not scene_items:
+                st.info(
+                    "No scenes found. Open Script Studio, add a scene "
+                    "breakdown with headings such as Scene 1, Scene 2, "
+                    "then save your changes."
+                )
+            else:
+                st.success(f"{len(scene_items)} scene(s) detected.")
+
+                scene_ratio = st.selectbox(
+                    "Image aspect ratio",
+                    list(dimensions),
+                    key=f"phase5_ratio_{project_id}",
+                )
+
+                selected_numbers = []
+                scene_prompt_keys = {}
+
+                for scene in scene_items:
+                    number = scene["number"]
+                    prompt_key = f"phase5_prompt_{project_id}_{number}"
+                    check_key = f"phase5_check_{project_id}_{number}"
+
+                    if prompt_key not in st.session_state:
+                        st.session_state[prompt_key] = make_scene_image_prompt(
+                            saved_project, scene
+                        )
+
+                    with st.expander(
+                        f"Scene {number}: {scene['title']}",
+                        expanded=(number == scene_items[0]["number"]),
+                    ):
+                        st.checkbox(
+                            "Include this scene in bulk generation",
+                            value=True,
+                            key=check_key,
+                        )
+                        st.text_area(
+                            "Image prompt (editable)",
+                            key=prompt_key,
+                            height=140,
+                        )
+                        if scene.get("body"):
+                            st.caption(scene["body"][:450])
+
+                        if st.button(
+                            f"Generate / Regenerate Scene {number}",
+                            key=f"phase5_single_{project_id}_{number}",
+                            use_container_width=True,
+                            disabled=not cloudflare_ready(),
+                        ):
+                            prompt = st.session_state[prompt_key].strip()
+                            if not prompt:
+                                st.error("Please enter an image prompt.")
+                            else:
+                                width, height = dimensions[scene_ratio]
+                                try:
+                                    with st.spinner(
+                                        f"Generating scene {number}..."
+                                    ):
+                                        image_bytes = generate_cloudflare_image(
+                                            prompt, width, height, steps=4
+                                        )
+                                        asset_id = save_asset(
+                                            project_id,
+                                            image_bytes,
+                                            prompt,
+                                            "Scene visual",
+                                            source="Cloudflare scene generation",
+                                            title=(
+                                                f"Scene {number:02d} - "
+                                                f"{scene['title'][:40]}"
+                                            ),
+                                        )
+                                    st.success(
+                                        f"Scene image saved as asset #{asset_id}."
+                                    )
+                                    st.image(
+                                        image_bytes,
+                                        use_container_width=True
+                                    )
+                                except Exception as exc:
+                                    st.error(f"Generation failed: {exc}")
+
+                    scene_prompt_keys[number] = prompt_key
+                    if st.session_state.get(check_key, True):
+                        selected_numbers.append(number)
+
+                st.divider()
+                st.subheader("Bulk scene generation")
+                st.caption(
+                    "Generate up to 10 selected scenes per run. "
+                    "Each image is saved separately in My Assets."
+                )
+
+                if st.button(
+                    "Generate all selected scene images",
+                    key=f"phase5_bulk_{project_id}",
+                    use_container_width=True,
+                    disabled=not cloudflare_ready() or not selected_numbers,
+                ):
+                    if len(selected_numbers) > 10:
+                        st.error(
+                            "Select no more than 10 scenes for each run."
+                        )
+                    else:
+                        width, height = dimensions[scene_ratio]
+                        scene_map = {
+                            item["number"]: item for item in scene_items
+                        }
+                        progress = st.progress(0)
+                        successes = 0
+                        failures = []
+
+                        for index, number in enumerate(selected_numbers):
+                            scene = scene_map[number]
+                            prompt = st.session_state[
+                                scene_prompt_keys[number]
+                            ].strip()
+
+                            try:
+                                if not prompt:
+                                    raise ValueError("Image prompt is empty.")
+
+                                with st.spinner(
+                                    f"Generating scene {number} "
+                                    f"({index + 1}/{len(selected_numbers)})..."
+                                ):
+                                    image_bytes = generate_cloudflare_image(
+                                        prompt, width, height, steps=4
+                                    )
+                                    save_asset(
+                                        project_id,
+                                        image_bytes,
+                                        prompt,
+                                        "Scene visual",
+                                        source="Cloudflare scene generation",
+                                        title=(
+                                            f"Scene {number:02d} - "
+                                            f"{scene['title'][:40]}"
+                                        ),
+                                    )
+                                successes += 1
+                            except Exception as exc:
+                                failures.append(f"Scene {number}: {exc}")
+
+                            progress.progress(
+                                (index + 1) / len(selected_numbers)
+                            )
+
+                        st.success(
+                            f"Generated and saved {successes} of "
+                            f"{len(selected_numbers)} selected images."
+                        )
+                        for failure in failures:
+                            st.error(failure)
+                        st.rerun()
+
+                st.divider()
+                st.subheader("Generated scene images")
+                scene_assets = [
+                    item for item in load_assets(project_id)
+                    if (item.get("source") or "").startswith(
+                        "Cloudflare scene generation"
+                    )
+                ]
+
+                if not scene_assets:
+                    st.info("Your generated scene images will appear here.")
+                else:
+                    for asset in scene_assets:
+                        path = Path(asset["filename"])
+                        if path.exists():
+                            st.markdown(
+                                f"**{asset.get('title') or 'Scene visual'}**"
+                            )
+                            st.image(str(path), use_container_width=True)
+                            st.download_button(
+                                "Download image",
+                                data=path.read_bytes(),
+                                file_name=path.name,
+                                mime="image/png",
+                                key=f"phase5_download_{asset['id']}",
+                            )
+                        else:
+                            st.warning(
+                                f"Image file missing for asset #{asset['id']}."
+                            )
 
         with tab_planner:
             st.subheader("Scene visual planner")
@@ -892,6 +1156,31 @@ elif selected_page == "Video Editor":
         )
         saved = get_project(project["id"]) or {}
         st.subheader(project["topic"])
+        editor_scene_assets = [
+            item for item in load_assets(project["id"])
+            if (item.get("source") or "").startswith(
+                "Cloudflare scene generation"
+            )
+        ]
+        st.subheader("Generated scene visuals")
+        if editor_scene_assets:
+            for item in editor_scene_assets:
+                image_path = Path(item["filename"])
+                if image_path.exists():
+                    st.markdown(f"**{item.get('title') or 'Scene visual'}**")
+                    st.image(str(image_path), use_container_width=True)
+                    st.download_button(
+                        "Download for video editing",
+                        data=image_path.read_bytes(),
+                        file_name=image_path.name,
+                        mime="image/png",
+                        key=f"editor_scene_download_{item['id']}",
+                    )
+        else:
+            st.info(
+                "No scene images yet. Generate them in Visual Studio → "
+                "Scene-to-Image."
+            )
         st.write("**Narration status:** " + (
             "Script saved" if (saved.get("script") or "").strip() else "No script saved"
         ))
@@ -912,9 +1201,258 @@ elif selected_page == "Video Editor":
                 file_name="scene_plan.txt",
                 mime="text/plain",
             )
+    # PHASE 7: AUTOMATED VIDEO PRODUCTION
+    from video_renderer import (
+        parse_scene_plan,
+        render_video,
+        get_elevenlabs_voices,
+        generate_elevenlabs_narration,
+    )
+    import shutil as _shutil
+
+    st.divider()
+    st.header("🎬 Automatic Video Production")
+    st.caption(
+        "AI narration, cinematic image motion, smooth transitions "
+        "and optional background music."
+    )
+
+    scene_items = parse_scene_plan(saved.get("scenes") or "")
+    project_assets = load_assets(project["id"])
+    image_assets = [
+        a for a in project_assets
+        if Path(a["filename"]).exists()
+        and Path(a["filename"]).suffix.lower()
+        in [".png", ".jpg", ".jpeg", ".webp"]
+    ]
+
+    if not scene_items:
+        st.warning(
+            "No numbered scenes found. Add Scene 1, Scene 2, etc. "
+            "in Script Studio and save the scene breakdown."
+        )
+    elif not image_assets:
+        st.warning("Generate or upload scene images in Visual Studio first.")
+    else:
+        st.caption(
+            f"{len(scene_items)} scenes detected · "
+            f"{len(image_assets)} saved images available."
+        )
+
+        ratio_label = st.selectbox(
+            "Video format",
+            ["9:16", "16:9", "1:1"],
+            key=f"phase7_ratio_{project['id']}",
+        )
+
+        selected_images = []
+        asset_labels = {
+            f"Asset #{a['id']} — {a.get('title') or Path(a['filename']).name}": a
+            for a in image_assets
+        }
+        labels = list(asset_labels.keys())
+
+        st.subheader("1. Review scene-to-image matching")
+        for scene in scene_items:
+            match = next(
+                (
+                    label for label, asset in asset_labels.items()
+                    if __import__("re").search(
+                        rf"\bscene\s*0?{scene['number']}\b",
+                        asset.get("title") or "",
+                        __import__("re").I,
+                    )
+                ),
+                labels[0],
+            )
+            chosen = st.selectbox(
+                f"Scene {scene['number']}: {scene['title']} "
+                f"({scene['duration']:g} sec)",
+                labels,
+                index=labels.index(match),
+                key=f"phase7_asset_{project['id']}_{scene['number']}",
+            )
+            selected_images.append(asset_labels[chosen]["filename"])
+
+            if scene["narration"]:
+                st.caption("Narration: " + scene["narration"])
+            else:
+                st.warning(
+                    f"Scene {scene['number']} has no Narration line. "
+                    "Add one in Script Studio for AI voiceover and subtitles."
+                )
+
+        st.subheader("2. Narration")
+        narration_mode = st.radio(
+            "Choose narration source",
+            ["Generate AI narration", "Upload my own narration"],
+            horizontal=True,
+            key=f"phase7_narration_mode_{project['id']}",
+        )
+
+        voice_path = None
+        voice_id = None
+
+        if narration_mode == "Generate AI narration":
+            narration_text = "\n\n".join(
+                scene["narration"]
+                for scene in scene_items
+                if scene.get("narration")
+            )
+
+            if not narration_text.strip():
+                st.error(
+                    "No narration text was found. Add Narration: lines "
+                    "to your scene breakdown before generating AI voice."
+                )
+            elif not __import__("os").getenv("ELEVENLABS_API_KEY"):
+                st.error(
+                    "ElevenLabs API key not found. Add "
+                    "ELEVENLABS_API_KEY in Codespaces Secrets, then "
+                    "restart your Codespace."
+                )
+            else:
+                try:
+                    voices = get_elevenlabs_voices()
+                    voice_options = {
+                        f"{v['name']} ({v['category'] or 'voice'})": v["id"]
+                        for v in voices
+                    }
+                    selected_voice = st.selectbox(
+                        "Choose AI voice",
+                        list(voice_options.keys()),
+                        key=f"phase7_voice_{project['id']}",
+                    )
+                    voice_id = voice_options[selected_voice]
+                    st.caption(
+                        "Narration is generated from the saved scene narration. "
+                        "The multilingual v2 model is used."
+                    )
+                except Exception as exc:
+                    st.error(f"Could not load ElevenLabs voices: {exc}")
+
+        else:
+            narration_upload = st.file_uploader(
+                "Upload your narration",
+                type=["mp3", "wav", "m4a"],
+                key=f"phase7_voice_upload_{project['id']}",
+            )
+            if narration_upload:
+                audio_dir = Path("dermastudio_audio")
+                audio_dir.mkdir(exist_ok=True)
+                voice_path = audio_dir / (
+                    f"project_{project['id']}_uploaded_narration"
+                    + Path(narration_upload.name).suffix.lower()
+                )
+                voice_path.write_bytes(narration_upload.getvalue())
+
+        st.subheader("3. Background music")
+        music_upload = st.file_uploader(
+            "Optional background music",
+            type=["mp3", "wav", "m4a"],
+            key=f"phase7_music_{project['id']}",
+        )
+        st.caption(
+            "Music is mixed quietly beneath narration. Use only audio "
+            "you own or are licensed to use."
+        )
+
+        if not _shutil.which("ffmpeg"):
+            st.error(
+                "FFmpeg is not installed. In the Codespaces terminal run: "
+                "sudo apt-get update && sudo apt-get install -y ffmpeg"
+            )
+        else:
+            render_clicked = st.button(
+                "🚀 Generate narrated video",
+                key=f"phase7_render_{project['id']}",
+                use_container_width=True,
+                disabled=(
+                    narration_mode == "Generate AI narration"
+                    and (
+                        not any(s.get("narration") for s in scene_items)
+                        or not voice_id
+                    )
+                ),
+            )
+
+            if render_clicked:
+                try:
+                    render_dir = Path("dermastudio_renders")
+                    render_dir.mkdir(exist_ok=True)
+                    audio_dir = Path("dermastudio_audio")
+                    audio_dir.mkdir(exist_ok=True)
+
+                    if narration_mode == "Generate AI narration":
+                        voice_path = audio_dir / (
+                            f"project_{project['id']}_elevenlabs.mp3"
+                        )
+                        with st.spinner(
+                            "Generating AI narration with ElevenLabs..."
+                        ):
+                            generate_elevenlabs_narration(
+                                narration_text,
+                                voice_id,
+                                voice_path,
+                            )
+
+                    elif voice_path is None:
+                        raise ValueError("Please upload your narration audio.")
+
+                    music_path = None
+                    if music_upload:
+                        music_path = audio_dir / (
+                            f"project_{project['id']}_music"
+                            + Path(music_upload.name).suffix.lower()
+                        )
+                        music_path.write_bytes(music_upload.getvalue())
+
+                    output = render_dir / (
+                        f"project_{project['id']}_"
+                        f"{ratio_label.replace(':', 'x')}_phase7.mp4"
+                    )
+
+                    with st.spinner(
+                        "Creating motion, transitions, subtitles and audio. "
+                        "Keep this page open until rendering finishes..."
+                    ):
+                        render_video(
+                            scene_items,
+                            selected_images,
+                            output,
+                            ratio_label,
+                            voice_path,
+                            music_path,
+                        )
+
+                    st.success("Your video has been rendered successfully.")
+                    st.video(str(output))
+
+                    st.download_button(
+                        "⬇️ Download finished MP4",
+                        data=output.read_bytes(),
+                        file_name=output.name,
+                        mime="video/mp4",
+                        key=f"phase7_download_{project['id']}",
+                    )
+
+                    subtitle_file = output.with_suffix(".srt")
+                    if subtitle_file.exists() and subtitle_file.stat().st_size:
+                        st.download_button(
+                            "⬇️ Download estimated subtitles (.srt)",
+                            data=subtitle_file.read_bytes(),
+                            file_name=subtitle_file.name,
+                            mime="text/plain",
+                            key=f"phase7_srt_{project['id']}",
+                        )
+
+                except Exception as exc:
+                    st.error(f"Video generation failed: {exc}")
+
     st.info(
-        "Timeline editing, automatic subtitles, audio mixing and MP4 rendering "
-        "are not connected yet. This page currently provides production handoff files."
+        "Review the finished video before publishing. Scene subtitles "
+        "are estimated from scene durations, not word-level alignment. "
+        "Verify all medical narration, subtitles and illustrations."
     )
 
 

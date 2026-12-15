@@ -1,0 +1,451 @@
+import os
+import re
+import json
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+
+ELEVENLABS_BASE = "https://api.elevenlabs.io/v1"
+
+
+def parse_scene_plan(text):
+    pattern = re.compile(
+        r"(?im)^\s*Scene\s+(\d+)\s*[:—-]?\s*(.*?)\s*$"
+    )
+    matches = list(pattern.finditer(text or ""))
+    scenes = []
+
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        body = text[match.end():end].strip()
+
+        duration_match = re.search(
+            r"(?im)^\s*Duration\s*:\s*([\d.]+)",
+            body
+        )
+        narration_match = re.search(
+            r"(?im)^\s*Narration\s*:\s*(.+)$",
+            body
+        )
+
+        duration = float(duration_match.group(1)) if duration_match else 8.0
+        duration = max(2.0, min(duration, 120.0))
+
+        scenes.append({
+            "number": int(match.group(1)),
+            "title": match.group(2).strip() or f"Scene {match.group(1)}",
+            "duration": duration,
+            "narration": narration_match.group(1).strip()
+            if narration_match else "",
+        })
+
+    return scenes
+
+
+def _api_request(url, api_key, payload=None):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "xi-api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST" if payload is not None else "GET",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"ElevenLabs returned HTTP {exc.code}: {detail[:1200]}"
+        ) from exc
+    except Exception as exc:
+        raise RuntimeError(f"ElevenLabs connection failed: {exc}") from exc
+
+
+def get_elevenlabs_voices():
+    api_key = os.getenv("ELEVENLABS_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "ELEVENLABS_API_KEY was not found. Add it to Codespaces Secrets "
+            "and restart the Codespace."
+        )
+
+    raw = _api_request(f"{ELEVENLABS_BASE}/voices", api_key)
+    result = json.loads(raw.decode("utf-8"))
+    voices = []
+
+    for voice in result.get("voices", []):
+        voice_id = voice.get("voice_id")
+        name = voice.get("name")
+        if voice_id and name:
+            voices.append({
+                "id": voice_id,
+                "name": name,
+                "category": voice.get("category", ""),
+            })
+
+    if not voices:
+        raise RuntimeError("No voices were returned by your ElevenLabs account.")
+
+    return voices
+
+
+def generate_elevenlabs_narration(text, voice_id, output_path):
+    api_key = os.getenv("ELEVENLABS_API_KEY")
+    if not api_key:
+        raise RuntimeError("ELEVENLABS_API_KEY is missing.")
+
+    if not text.strip():
+        raise ValueError("There is no scene narration to generate.")
+
+    url = (
+        f"{ELEVENLABS_BASE}/text-to-speech/{voice_id}"
+        "?output_format=mp3_44100_128"
+    )
+    payload = {
+        "text": text[:12000],
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {
+            "stability": 0.5,
+            "similarity_boost": 0.75,
+            "style": 0.0,
+            "use_speaker_boost": True,
+        },
+    }
+
+    audio = _api_request(url, api_key, payload)
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(audio)
+    return output_path
+
+
+def _run(command):
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=1800,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            (result.stderr or result.stdout or "FFmpeg failed")[-5000:]
+        )
+
+
+def _probe_duration(path):
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("FFprobe is missing. Install FFmpeg first.")
+
+    result = subprocess.run(
+        [
+            ffprobe, "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError("Could not read audio duration.")
+
+    return float(result.stdout.strip())
+
+
+def _srt_time(seconds):
+    ms = int(round(seconds * 1000))
+    hours, ms = divmod(ms, 3600000)
+    minutes, ms = divmod(ms, 60000)
+    secs, ms = divmod(ms, 1000)
+    return f"{hours:02}:{minutes:02}:{secs:02},{ms:03}"
+
+
+def _escape_filter_path(path):
+    value = str(Path(path).resolve())
+    value = value.replace("\\", "\\\\")
+    value = value.replace(":", "\\:")
+    value = value.replace("'", "\\'")
+    value = value.replace(",", "\\,")
+    value = value.replace("[", "\\[")
+    value = value.replace("]", "\\]")
+    return value
+
+
+def render_video(
+    scenes,
+    image_paths,
+    output_path,
+    ratio,
+    narration_path=None,
+    music_path=None,
+    transition_duration=0.6,
+):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg is not installed.")
+
+    if not scenes or len(scenes) != len(image_paths):
+        raise ValueError("Every scene must have a selected image.")
+
+    sizes = {
+        "9:16": (1080, 1920),
+        "16:9": (1920, 1080),
+        "1:1": (1080, 1080),
+    }
+    if ratio not in sizes:
+        raise ValueError("Unsupported video format.")
+
+    width, height = sizes[ratio]
+    fps = 30
+    transition_duration = max(0.0, min(float(transition_duration), 1.5))
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    for path in image_paths:
+        if not Path(path).is_file():
+            raise FileNotFoundError(f"Scene image not found: {path}")
+
+    if narration_path and not Path(narration_path).is_file():
+        raise FileNotFoundError("Narration audio file was not found.")
+    if music_path and not Path(music_path).is_file():
+        raise FileNotFoundError("Music audio file was not found.")
+
+    base_durations = [max(2.0, float(s.get("duration", 8.0))) for s in scenes]
+    transition = transition_duration if len(scenes) > 1 else 0.0
+
+    if narration_path:
+        audio_duration = _probe_duration(narration_path)
+        desired_scene_sum = audio_duration + transition * (len(scenes) - 1)
+        factor = desired_scene_sum / sum(base_durations)
+        durations = [d * factor for d in base_durations]
+    else:
+        durations = base_durations
+
+    # Generate scene-level subtitle timings.
+    subtitle_path = output_path.with_suffix(".srt")
+    cursor = 0.0
+    subtitle_number = 1
+    subtitle_lines = []
+
+    for index, scene in enumerate(scenes):
+        narration = (scene.get("narration") or "").strip()
+        scene_start = max(0.0, cursor)
+        scene_end = scene_start + durations[index]
+
+        if narration:
+            subtitle_lines.extend([
+                str(subtitle_number),
+                f"{_srt_time(scene_start)} --> {_srt_time(scene_end)}",
+                narration,
+                "",
+            ])
+            subtitle_number += 1
+
+        cursor += durations[index] - (
+            transition if index < len(scenes) - 1 else 0.0
+        )
+
+    subtitle_path.write_text(
+        "\n".join(subtitle_lines),
+        encoding="utf-8",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="dermastudio_portrait_") as tmp:
+        tmp = Path(tmp)
+        segments = []
+
+        # Render every image as a full-resolution animated video segment.
+        for index, (image_path, duration) in enumerate(zip(image_paths, durations)):
+            segment = tmp / f"scene_{index:03}.mp4"
+            frames = max(2, int(round(duration * fps)))
+            safe_duration = frames / fps
+
+            # Keep the complete image visible over a blurred, full-frame background.
+            # This avoids cutting off important parts of square/landscape illustrations.
+            bg_width = width * 2
+            bg_height = height * 2
+            fg_width = int(width * 1.8)
+            fg_height = int(height * 1.8)
+
+            direction = 1 if index % 2 == 0 else -1
+
+            zoom = "min(zoom+0.00055,1.12)"
+            x_position = (
+                f"iw/2-(iw/zoom/2)+sin(on/85)*iw*0.006*{direction}"
+            )
+            y_position = (
+                "ih/2-(ih/zoom/2)+cos(on/105)*ih*0.006"
+            )
+
+            segment_filter = (
+                "[0:v]split=2[bg][fg];"
+                f"[bg]scale={bg_width}:{bg_height}:"
+                "force_original_aspect_ratio=increase,"
+                f"crop={bg_width}:{bg_height},"
+                "boxblur=40:2,eq=brightness=-0.18[bg2];"
+                f"[fg]scale={fg_width}:{fg_height}:"
+                "force_original_aspect_ratio=decrease[fg2];"
+                "[bg2][fg2]overlay=(W-w)/2:(H-h)/2,"
+                "zoompan="
+                f"z='{zoom}':"
+                f"x='{x_position}':"
+                f"y='{y_position}':"
+                f"d=1:s={width}x{height}:fps={fps},"
+                "setsar=1,format=yuv420p[outv]"
+            )
+
+            _run([
+                ffmpeg, "-y",
+                "-loop", "1",
+                "-i", str(Path(image_path).resolve()),
+                "-filter_complex", segment_filter,
+                "-map", "[outv]",
+                "-frames:v", str(frames),
+                "-an",
+                "-c:v", "libx264",
+                "-preset", "medium",
+                "-crf", "18",
+                "-pix_fmt", "yuv420p",
+                "-r", str(fps),
+                str(segment),
+            ])
+
+            segments.append(segment)
+
+        # Build the final video with normalized clips and crossfades.
+        command = [ffmpeg, "-y"]
+
+        for segment in segments:
+            command.extend(["-i", str(segment)])
+
+        audio_inputs = []
+        next_input = len(segments)
+
+        if narration_path:
+            command.extend(["-i", str(Path(narration_path).resolve())])
+            audio_inputs.append((next_input, "voice"))
+            next_input += 1
+
+        if music_path:
+            command.extend(["-i", str(Path(music_path).resolve())])
+            audio_inputs.append((next_input, "music"))
+
+        filters = []
+
+        for i in range(len(segments)):
+            filters.append(
+                f"[{i}:v]fps={fps},settb=AVTB,"
+                f"format=yuv420p[v{i}]"
+            )
+
+        previous = "[v0]"
+
+        for i in range(1, len(segments)):
+            offset = sum(durations[:i]) - transition * i
+            current = f"[xf{i}]"
+
+            filters.append(
+                f"{previous}[v{i}]"
+                f"xfade=transition=fade:"
+                f"duration={transition:.3f}:"
+                f"offset={offset:.3f}{current}"
+            )
+            previous = current
+
+        # Burn subtitles directly into the MP4.
+        if subtitle_lines:
+            subtitle_file = _escape_filter_path(subtitle_path)
+            subtitle_style = (
+                "FontName=DejaVu Sans,"
+                "FontSize=48,"
+                "PrimaryColour=&H00FFFFFF,"
+                "OutlineColour=&H00000000,"
+                "BackColour=&H80000000,"
+                "BorderStyle=3,"
+                "Outline=2,"
+                "Shadow=0,"
+                "Alignment=2,"
+                "MarginV=250,"
+                "WrapStyle=2"
+            )
+            filters.append(
+                f"{previous}subtitles=filename='{subtitle_file}':"
+                f"force_style='{subtitle_style}'[vout]"
+            )
+        else:
+            filters.append(f"{previous}null[vout]")
+
+        if narration_path and music_path:
+            voice_index = audio_inputs[0][0]
+            music_index = audio_inputs[1][0]
+
+            filters.append(
+                f"[{voice_index}:a]"
+                "aformat=sample_rates=44100:channel_layouts=stereo,"
+                "volume=1.0[voice];"
+                f"[{music_index}:a]"
+                "aformat=sample_rates=44100:channel_layouts=stereo,"
+                "volume=0.12[music];"
+                "[voice][music]amix=inputs=2:duration=first:"
+                "dropout_transition=2,"
+                "alimiter=limit=0.95[aout]"
+            )
+        elif narration_path:
+            voice_index = audio_inputs[0][0]
+            filters.append(
+                f"[{voice_index}:a]"
+                "aformat=sample_rates=44100:channel_layouts=stereo,"
+                "volume=1.0,alimiter=limit=0.95[aout]"
+            )
+        elif music_path:
+            music_index = audio_inputs[0][0]
+            filters.append(
+                f"[{music_index}:a]"
+                "aformat=sample_rates=44100:channel_layouts=stereo,"
+                "volume=0.18,alimiter=limit=0.95[aout]"
+            )
+
+        command.extend(["-filter_complex", ";".join(filters)])
+        command.extend(["-map", "[vout]"])
+
+        if audio_inputs:
+            command.extend(["-map", "[aout]"])
+        else:
+            command.append("-an")
+
+        total_duration = sum(durations) - transition * (len(segments) - 1)
+
+        command.extend([
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            "-pix_fmt", "yuv420p",
+            "-r", str(fps),
+        ])
+
+        if audio_inputs:
+            command.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"])
+
+        command.extend([
+            "-t", f"{total_duration:.3f}",
+            "-movflags", "+faststart",
+            str(output_path),
+        ])
+
+        _run(command)
+
+    return output_path
