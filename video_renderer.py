@@ -484,6 +484,7 @@ def render_video(
     subtitle_animation="Fade",
     subtitle_font_family="DejaVu Sans",
     motion_style="Gentle zoom",
+    scene_motion_styles=None,
     transition_style="Fade",
     voice_volume=1.0,
     music_volume=0.12,
@@ -598,8 +599,15 @@ def render_video(
                 "Slow pan": ("1.10", 0.020, 0.014),
                 "Static": ("1.0", 0.0, 0.0),
             }
+            selected_motion = (
+                scene_motion_styles[index]
+                if scene_motion_styles and index < len(scene_motion_styles)
+                else motion_style
+            )
             zoom, pan_x, pan_y = motion_presets.get(
-                motion_style, motion_presets["Gentle zoom"]
+                selected_motion, motion_presets.get(
+                    motion_style, motion_presets["Gentle zoom"]
+                )
             )
             x_position = (
                 f"iw/2-(iw/zoom/2)+sin(on/65)*iw*{pan_x}*{direction}"
