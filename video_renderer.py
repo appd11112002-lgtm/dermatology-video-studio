@@ -339,12 +339,12 @@ def _scene_durations_from_alignment(scenes, narration_path, transition, audio_du
             return None
 
         aligned_text = "".join(chars)
-        aligned_words = list(re.finditer(r"\\S+", aligned_text))
+        aligned_words = list(re.finditer(r"\S+", aligned_text))
         if not aligned_words:
             return None
 
         def clean_token(value):
-            return re.sub(r"[^\\w']", "", value, flags=re.UNICODE).casefold()
+            return re.sub(r"[^\w']", "", value, flags=re.UNICODE).casefold()
 
         aligned_tokens = [clean_token(match.group(0)) for match in aligned_words]
         scene_starts = []
@@ -352,7 +352,7 @@ def _scene_durations_from_alignment(scenes, narration_path, transition, audio_du
         for scene in scenes:
             expected = [
                 clean_token(token)
-                for token in re.findall(r"\\S+", scene.get("narration") or "")
+                for token in re.findall(r"\S+", scene.get("narration") or "")
             ]
             expected = [token for token in expected if token]
             if not expected:
